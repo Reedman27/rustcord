@@ -284,11 +284,19 @@ mod tests {
     fn bypass_needed_only_for_remote_themes() {
         let d = tmpdir("remote");
         fs::write(d.join("themes/local.css"), "a{color:red}").unwrap();
-        fs::write(d.join("themes/online.css"), "@import url(https://x.test/t.css);").unwrap();
+        fs::write(
+            d.join("themes/online.css"),
+            "@import url(https://x.test/t.css);",
+        )
+        .unwrap();
         assert!(!needs_csp_bypass(&d, &["local".into()]));
         assert!(needs_csp_bypass(&d, &["local".into(), "online".into()]));
         assert!(!needs_csp_bypass(&d, &[]));
-        fs::write(d.join("quick.css"), "a{background:url(https://x.test/i.png)}").unwrap();
+        fs::write(
+            d.join("quick.css"),
+            "a{background:url(https://x.test/i.png)}",
+        )
+        .unwrap();
         assert!(needs_csp_bypass(&d, &[]));
     }
 }

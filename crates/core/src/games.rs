@@ -40,7 +40,8 @@ pub struct Game {
 /// Lookup by lowercase file name, with the optional directory suffix kept for matching.
 #[derive(Debug, Default)]
 pub struct Db {
-    by_base: HashMap<String, Vec<(String, bool, Game)>>, // (full lowercase name, exact, game)
+    // (full lowercase name, "/name" suffix precomputed for matching, exact, game)
+    by_base: HashMap<String, Vec<(String, String, bool, Game)>>,
 }
 
 fn norm(s: &str) -> String {
@@ -69,10 +70,11 @@ impl Db {
                 if base.is_empty() {
                     continue;
                 }
+                let suffix = format!("/{name}");
                 db.by_base
                     .entry(base)
                     .or_default()
-                    .push((name, exact, game.clone()));
+                    .push((name, suffix, exact, game.clone()));
             }
         }
         Ok(db)
@@ -99,14 +101,14 @@ impl Db {
         };
         cands
             .iter()
-            .filter(|(name, exact, _)| {
+            .filter(|(name, suffix, exact, _)| {
                 if *exact {
                     p == *name || base == *name
                 } else {
-                    p == *name || p.ends_with(&format!("/{name}"))
+                    p == *name || p.ends_with(suffix.as_str())
                 }
             })
-            .map(|(_, _, g)| g)
+            .map(|(_, _, _, g)| g)
             .collect()
     }
 }
