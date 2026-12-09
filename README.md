@@ -107,7 +107,7 @@ or set `"sandbox": false` in `~/.config/rustcord/settings.json`.
 
 ## Configuration
 
-`~/.config/rustcord/settings.json` (all keys optional):
+`~/.config/rustcord/settings.json` (all keys optional; these are the defaults):
 
 ```json
 {
@@ -115,14 +115,40 @@ or set `"sandbox": false` in `~/.config/rustcord/settings.json`.
   "start_minimized": false,
   "disable_background_throttling": true,
   "sandbox": true,
+  "extra_switches": [],
   "tray": true,
   "close_to_tray": false,
-  "extra_switches": ["force-device-scale-factor=1.25"],
-  "themes": ["midnight"],
-  "accent_color": "#5865f2",
-  "color_scheme": "dark"
+  "themes": [],
+  "accent_color": null,
+  "color_scheme": null,
+  "mod_client": null,
+  "mod_script": null,
+  "rpc": true,
+  "rpc_detect_games": false,
+  "rpc_browser_origins": [],
+  "mod_csp_bypass": true,
+  "notifications": { "mode": "off", "servers": [], "dms": true, "backend": "auto", "badge": true }
 }
 ```
+
+| Key | What it does |
+|---|---|
+| `branch` | `stable`, `canary` or `ptb` |
+| `start_minimized` | Start with the window minimized |
+| `disable_background_throttling` | Keep timers running while hidden, so voice and notifications don't stall |
+| `sandbox` | Chromium sandbox; turn off only if it can't start on your system |
+| `extra_switches` | Extra Chromium switches, `name` or `name=value`, without leading dashes |
+| `tray`, `close_to_tray` | Tray icon; closing hides to the tray (only while a tray is actually registered) |
+| `themes`, `accent_color`, `color_scheme` | See below; `color_scheme` forces `dark` or `light` |
+| `mod_client`, `mod_script` | Vencord/Equicord, see [below](#vencord--equicord-opt-in-off-by-default) |
+| `rpc`, `rpc_detect_games`, `rpc_browser_origins` | Rich Presence, see [below](#rich-presence-rpc) |
+| `mod_csp_bypass` | Qt only: open the loopback DevTools port that lets online themes bypass Discord's CSP |
+| `notifications` | Qt only, see [Selective notifications](#selective-notifications-qt-build) |
+
+`rustcord config set <key> <value>` changes `branch`, `start_minimized`,
+`disable_background_throttling`, `sandbox`, `tray`, `close_to_tray`, `rpc`,
+`rpc_detect_games`, `mod_csp_bypass`, `accent_color` and `color_scheme` (`none`
+clears the last two); `rustcord config show` prints the whole file.
 
 Put theme CSS in `~/.config/rustcord/themes/<name>.css` and list the name in `themes`.
 `~/.config/rustcord/quick.css` is always applied last. The accent colour is exposed to CSS as
@@ -182,7 +208,9 @@ Choose which servers may raise desktop notifications and unread badges:
 ```
 rustcord-qt notify mode allow          # off (default) | allow | block
 rustcord-qt notify add Rust Lang       # server name as Discord shows it, case-insensitive
+rustcord-qt notify remove Rust Lang
 rustcord-qt notify dms off             # DMs follow this switch when mode is allow/block
+rustcord-qt notify badge on            # count unread notifications on the tray icon and launcher
 rustcord-qt notify show
 rustcord-qt notify backend auto        # auto: portal inside Flatpak, else the notification daemon
 ```
@@ -231,8 +259,8 @@ all of it off.
   Equicloud sync is not implemented.
 - **Rich Presence**: the browser RPC handles `SET_ACTIVITY` only. Game detection exists but was only
   tested against a fake process table and a hand-written list.
-- **Global shortcuts and badge count**: not implemented (no portable way on plain X11 without
-  grabbing keys; I did not want to guess).
+- **Global shortcuts**: not implemented (no portable way on plain X11 without grabbing keys;
+  I did not want to guess). Unread badges exist in the Qt build only (see Selective notifications).
 - **Frameless window mode**, multiple main windows, **audio device enumeration**: not implemented.
 - **Settings window**: Qt build only (the CEF build still uses the CLI). It covers the common
   switches; `mod_client`, notification rules and `extra_switches` are still CLI or JSON. No Slint
