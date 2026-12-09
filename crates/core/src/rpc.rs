@@ -10,16 +10,42 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::net::Shutdown;
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+use crate::voice;
+
+/// The voice bridge, when enabled: the snapshot hub and the token the page must present.
+static VOICE: OnceLock<(Arc<voice::Hub>, String)> = OnceLock::new();
+
+/// Token the injected page script uses to report voice state, if the voice bridge is on.
+pub fn voice_token() -> Option<&'static str> {
+    VOICE.get().map(|(_, t)| t.as_str())
+}
+
+/// Turn the voice bridge on (once per process) and return the page's token.
+pub fn enable_voice() -> &'static str {
+    VOICE
+        .get_or_init(|| (Arc::new(voice::Hub::default()), voice::new_token()))
+        .1
+        .as_str()
+}
+
+fn voice_hub() -> Option<Arc<voice::Hub>> {
+    VOICE.get().map(|(h, _)| h.clone())
+}
+
+/// Largest voice report accepted from the page.
+const MAX_BRIDGE_MESSAGE: usize = 1024 * 1024;
 
 pub const BRIDGE_PORT: u16 = 1337;
 /// Discord's browser RPC transport tries these ports in order (same range as the real client).
@@ -135,12 +161,106 @@ fn bridge_message(activity: Value, pid: u64, socket_id: &str) -> String {
 }
 
 /// The READY event both transports send after a valid handshake.
-fn ready_event() -> Value {
+/// `voice` adds `config.rustcord_voice: true`, which tells overlays (WMDiscord) that this
+/// socket answers voice commands instead of only `SET_ACTIVITY`.
+fn ready_event(voice: bool) -> Value {
+    let mut config = json!({"cdn_host":"cdn.discordapp.com","api_endpoint":"//discord.com/api","environment":"production"});
+    if voice {
+        config["rustcord_voice"] = json!(true);
+    }
     json!({"cmd":"DISPATCH","evt":"READY","nonce":null,"data":{
         "v":1,
-        "config":{"cdn_host":"cdn.discordapp.com","api_endpoint":"//discord.com/api","environment":"production"},
-        "user":{"id":"1045800378228281345","username":"rustcord","discriminator":"0",
-                "global_name":"Rustcord","avatar":null,"bot":false,"flags":0,"premium_type":0}}})
+        "config":config,
+        "user":rustcord_user()}})
+}
+
+fn rustcord_user() -> Value {
+    json!({"id":"1045800378228281345","username":"rustcord","discriminator":"0",
+           "global_name":"Rustcord","avatar":null,"bot":false,"flags":0,"premium_type":0})
+}
+
+/// Answer the read-only voice commands from the bridge's latest snapshot: the reply, plus
+/// events to send right after it. `None` means the command is not a voice command (and goes
+/// to [`handle_command`]).
+fn voice_command(
+    hub: &voice::Hub,
+    subs: &voice::Subscriptions,
+    msg: &Value,
+) -> Option<(Value, Vec<Value>)> {
+    let cmd = msg.get("cmd").and_then(Value::as_str).unwrap_or("");
+    let nonce = msg.get("nonce").cloned().unwrap_or(Value::Null);
+    let ok = |data: Value| {
+        Some((
+            json!({"cmd":cmd,"data":data,"evt":null,"nonce":nonce}),
+            Vec::new(),
+        ))
+    };
+    match cmd {
+        // No OAuth here: the socket is in your own runtime directory (mode 0700), so only
+        // your own programs reach it, and every command is read-only.
+        "AUTHORIZE" => ok(json!({"code":"rustcord"})),
+        "AUTHENTICATE" => {
+            let user = hub
+                .snapshot()
+                .user
+                .map(|u| voice::user_json(&u))
+                .unwrap_or_else(rustcord_user);
+            ok(json!({
+                "user": user,
+                "scopes": ["rpc", "rpc.voice.read"],
+                "expires": "2099-01-01T00:00:00.000Z",
+                "application": {"id": "1045800378228281345", "name": "Rustcord"},
+            }))
+        }
+        "GET_SELECTED_VOICE_CHANNEL" => ok(voice::selected_channel_json(&hub.snapshot())),
+        "GET_VOICE_SETTINGS" => ok(voice::voice_settings_json(&hub.snapshot())),
+        "SUBSCRIBE" | "UNSUBSCRIBE" => {
+            let evt = msg.get("evt").and_then(Value::as_str).unwrap_or("");
+            if !voice::is_voice_event(evt) {
+                return None;
+            }
+            let channel = msg
+                .pointer("/args/channel_id")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if voice::is_channel_event(evt) && channel.is_none() {
+                return Some((
+                    json!({"cmd":cmd,"evt":"ERROR","nonce":nonce,
+                        "data":{"code":4000,"message":"channel_id required"}}),
+                    Vec::new(),
+                ));
+            }
+            let channel = if voice::is_channel_event(evt) {
+                channel
+            } else {
+                None
+            };
+            subs.set(evt, channel.clone(), cmd == "SUBSCRIBE");
+            // Speaking only travels as start/stop events: a client subscribing mid-sentence
+            // is told who is already talking (the official client leaves it in the dark).
+            let mut follow = Vec::new();
+            if cmd == "SUBSCRIBE" && evt == "SPEAKING_START" {
+                if let (Some(c), Some(id)) = (hub.snapshot().channel, channel) {
+                    if c.id == id {
+                        follow = c
+                            .members
+                            .iter()
+                            .filter(|m| m.speaking)
+                            .map(|m| {
+                                json!({"cmd":"DISPATCH","evt":"SPEAKING_START","nonce":null,
+                                    "data":{"user_id":m.user.id,"channel_id":c.id}})
+                            })
+                            .collect();
+                    }
+                }
+            }
+            Some((
+                json!({"cmd":cmd,"data":{"evt":evt},"evt":evt,"nonce":nonce}),
+                follow,
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// Handle one command frame from a game or web page and return the reply. Only
@@ -173,15 +293,50 @@ fn handle_command(
     }
 }
 
-#[allow(clippy::while_let_loop)]
-fn handle_ipc(mut s: UnixStream, hub: &Hub, sid: String) {
+/// Forward the voice events this connection subscribed to until it closes.
+fn forward_voice(
+    hub: Arc<voice::Hub>,
+    subs: Arc<voice::Subscriptions>,
+    out: Sender<Vec<u8>>,
+    closed: Arc<AtomicBool>,
+) {
+    let rx = hub.listen();
+    while !closed.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(events) => {
+                for e in events.iter().filter(|e| subs.wants(e)) {
+                    if out.send(frame(OP_FRAME, &e.to_message())).is_err() {
+                        return;
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+fn handle_ipc(mut s: UnixStream, hub: &Hub, sid: String, voice: Option<Arc<voice::Hub>>) {
+    // Replies and pushed voice events share one writer so frames never interleave.
+    let Ok(mut writer) = s.try_clone() else {
+        return;
+    };
+    let (out, frames) = mpsc::channel::<Vec<u8>>();
+    let writer = thread::spawn(move || {
+        for f in frames {
+            if writer.write_all(&f).is_err() {
+                let _ = writer.shutdown(Shutdown::Both);
+                break;
+            }
+        }
+    });
+    let subs = Arc::new(voice::Subscriptions::default());
+    let closed = Arc::new(AtomicBool::new(false));
+    let mut forwarder = None;
     let mut client_id = String::new();
     let mut pid = 0u64;
     let mut active = false;
-    loop {
-        let Ok((op, msg)) = read_frame(&mut s) else {
-            break;
-        };
+    while let Ok((op, msg)) = read_frame(&mut s) {
         match op {
             OP_HANDSHAKE => {
                 client_id = msg
@@ -190,25 +345,41 @@ fn handle_ipc(mut s: UnixStream, hub: &Hub, sid: String) {
                     .unwrap_or("")
                     .to_string();
                 if client_id.is_empty() || msg.get("v") != Some(&json!(1)) {
-                    let _ = s.write_all(&frame(
+                    let _ = out.send(frame(
                         OP_CLOSE,
                         &json!({"code": 4000, "message": "Invalid handshake"}),
                     ));
                     break;
                 }
-                let ready = ready_event();
-                if s.write_all(&frame(OP_FRAME, &ready)).is_err() {
+                if out
+                    .send(frame(OP_FRAME, &ready_event(voice.is_some())))
+                    .is_err()
+                {
                     break;
+                }
+                if let (Some(v), None) = (&voice, &forwarder) {
+                    let (v, subs, out, closed) =
+                        (v.clone(), subs.clone(), out.clone(), closed.clone());
+                    forwarder = Some(thread::spawn(move || forward_voice(v, subs, out, closed)));
                 }
             }
             OP_FRAME if !client_id.is_empty() => {
-                let reply = handle_command(hub, &sid, &client_id, &msg, &mut pid, &mut active);
-                if s.write_all(&frame(OP_FRAME, &reply)).is_err() {
+                let (reply, follow) = voice
+                    .as_deref()
+                    .and_then(|v| voice_command(v, &subs, &msg))
+                    .unwrap_or_else(|| {
+                        let r = handle_command(hub, &sid, &client_id, &msg, &mut pid, &mut active);
+                        (r, Vec::new())
+                    });
+                if std::iter::once(reply)
+                    .chain(follow)
+                    .any(|m| out.send(frame(OP_FRAME, &m)).is_err())
+                {
                     break;
                 }
             }
             OP_PING => {
-                if s.write_all(&frame(OP_PONG, &msg)).is_err() {
+                if out.send(frame(OP_PONG, &msg)).is_err() {
                     break;
                 }
             }
@@ -217,6 +388,13 @@ fn handle_ipc(mut s: UnixStream, hub: &Hub, sid: String) {
             _ => break,
         }
     }
+    closed.store(true, Ordering::Relaxed);
+    drop(out);
+    if let Some(f) = forwarder {
+        let _ = f.join();
+    }
+    let _ = writer.join();
+    let _ = s.shutdown(Shutdown::Both);
     if active {
         hub.publish(&sid, bridge_message(Value::Null, pid, &sid), true);
     }
@@ -225,6 +403,15 @@ fn handle_ipc(mut s: UnixStream, hub: &Hub, sid: String) {
 /// Bind the first free `discord-ipc-N` (N = 0..9) in `dir` and serve it on a thread.
 /// A leftover socket file from a crashed run is replaced; a live one is skipped.
 pub fn serve_ipc(dir: &Path, hub: Arc<Hub>) -> io::Result<PathBuf> {
+    serve_ipc_with_voice(dir, hub, voice_hub())
+}
+
+/// [`serve_ipc`] with an explicit voice hub (`None`: presence only).
+pub fn serve_ipc_with_voice(
+    dir: &Path,
+    hub: Arc<Hub>,
+    voice: Option<Arc<voice::Hub>>,
+) -> io::Result<PathBuf> {
     static CONN: AtomicU64 = AtomicU64::new(0);
     for n in 0..10 {
         let path = dir.join(format!("discord-ipc-{n}"));
@@ -242,7 +429,8 @@ pub fn serve_ipc(dir: &Path, hub: Arc<Hub>) -> io::Result<PathBuf> {
             for conn in listener.incoming().flatten() {
                 let hub = hub.clone();
                 let sid = format!("{n}-{}", CONN.fetch_add(1, Ordering::Relaxed));
-                thread::spawn(move || handle_ipc(conn, &hub, sid));
+                let voice = voice.clone();
+                thread::spawn(move || handle_ipc(conn, &hub, sid, voice));
             }
         });
         return Ok(ret);
@@ -272,9 +460,13 @@ fn handle_ws(stream: TcpStream, hub: &Hub) {
         }
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(mut ws) = tungstenite::accept_hdr(stream, callback) else {
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_BRIDGE_MESSAGE))
+        .max_frame_size(Some(MAX_BRIDGE_MESSAGE));
+    let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, callback, Some(config)) else {
         return;
     };
+    let mut reported_voice = false;
     let _ = ws
         .get_mut()
         .set_read_timeout(Some(Duration::from_millis(100)));
@@ -283,23 +475,69 @@ fn handle_ws(stream: TcpStream, hub: &Hub) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(m) => {
                 if ws.send(tungstenite::Message::text(m)).is_err() {
-                    return;
+                    break;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => break,
         }
         match ws.read() {
-            Ok(tungstenite::Message::Close(_)) => return,
+            Ok(tungstenite::Message::Close(_)) => break,
+            Ok(tungstenite::Message::Text(t)) => {
+                if accept_voice_report(t.as_str()) {
+                    reported_voice = true;
+                }
+            }
             Ok(_) => {}
             Err(tungstenite::Error::Io(e))
                 if matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                 ) => {}
-            Err(_) => return,
+            Err(_) => break,
         }
     }
+    // The page went away (reload, quit): nobody is in voice any more.
+    if reported_voice {
+        if let Some(v) = voice_hub() {
+            v.update(voice::Snapshot::default());
+        }
+    }
+}
+
+/// `{"type":"rustcord-voice","token":"..","state":{..}}` from Rustcord's own page script.
+/// Returns whether it was a valid report.
+fn accept_voice_report(text: &str) -> bool {
+    match VOICE.get() {
+        Some((hub, token)) => apply_voice_report(text, hub, token),
+        None => false,
+    }
+}
+
+fn apply_voice_report(text: &str, hub: &voice::Hub, token: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    if v.get("type").and_then(Value::as_str) != Some("rustcord-voice")
+        || !constant_time_eq(v.get("token").and_then(Value::as_str).unwrap_or(""), token)
+    {
+        return false;
+    }
+    match voice::Snapshot::from_page(v.get("state").unwrap_or(&Value::Null)) {
+        Some(s) => {
+            hub.update(s);
+            true
+        }
+        None => false,
+    }
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 /// Serve the bridge on 127.0.0.1:`port` (loopback only, Discord origins only).
@@ -395,7 +633,7 @@ fn handle_browser(stream: TcpStream, hub: &Hub, extra: &[String], sid: String) {
     }
     let client_id = query_param(&query, "client_id").unwrap_or("").to_string();
     if ws
-        .send(tungstenite::Message::text(ready_event().to_string()))
+        .send(tungstenite::Message::text(ready_event(false).to_string()))
         .is_err()
     {
         return;
@@ -475,6 +713,10 @@ pub fn detectable_path(data_dir: &Path) -> PathBuf {
 /// presence, never the app.
 pub fn start(settings: &crate::settings::Settings, data_dir: &Path) {
     let hub = Arc::new(Hub::default());
+    if settings.overlay {
+        enable_voice();
+        eprintln!("rustcord: voice bridge on (overlays can read your voice channel)");
+    }
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => match serve_ipc(Path::new(&dir), hub.clone()) {
             Ok(p) => eprintln!("rustcord: rich presence socket {}", p.display()),
@@ -624,6 +866,173 @@ mod tests {
         let v: Value =
             serde_json::from_str(ws.read().unwrap().into_text().unwrap().as_str()).unwrap();
         assert_eq!(v["activity"]["state"], "s");
+    }
+
+    fn voice_snapshot(speaking: bool) -> voice::Snapshot {
+        voice::Snapshot::from_page(&json!({
+            "user": {"id": "1", "username": "me"},
+            "channel": {"id": "100", "name": "Squad", "guild_id": "9", "members": [
+                {"user": {"id": "1", "username": "me"}},
+                {"user": {"id": "2", "username": "pal"}, "speaking": speaking}
+            ]},
+            "self_mute": true
+        }))
+        .unwrap()
+    }
+
+    fn request(
+        c: &mut UnixStream,
+        cmd: &str,
+        evt: Option<&str>,
+        args: Value,
+        nonce: &str,
+    ) -> Value {
+        let mut m = json!({"cmd": cmd, "nonce": nonce, "args": args});
+        if let Some(e) = evt {
+            m["evt"] = json!(e);
+        }
+        c.write_all(&frame(OP_FRAME, &m)).unwrap();
+        loop {
+            let (_, v) = read_frame(c).unwrap();
+            if v["nonce"] == nonce {
+                return v;
+            }
+        }
+    }
+
+    #[test]
+    fn voice_commands_and_pushed_events() {
+        let dir = tmpdir("voice");
+        let vhub = Arc::new(voice::Hub::default());
+        let sock =
+            serve_ipc_with_voice(&dir, Arc::new(Hub::default()), Some(vhub.clone())).unwrap();
+        let mut c = UnixStream::connect(&sock).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(&frame(
+            OP_HANDSHAKE,
+            &json!({"v":1,"client_id":"207646673902501888"}),
+        ))
+        .unwrap();
+        let (_, ready) = read_frame(&mut c).unwrap();
+        assert_eq!(ready["data"]["config"]["rustcord_voice"], true);
+
+        // Before the page reports anything: the placeholder user and no channel.
+        let auth = request(
+            &mut c,
+            "AUTHENTICATE",
+            None,
+            json!({"access_token":"rustcord"}),
+            "a",
+        );
+        assert_eq!(auth["data"]["user"]["username"], "rustcord");
+        let sel = request(&mut c, "GET_SELECTED_VOICE_CHANNEL", None, json!({}), "b");
+        assert!(sel["data"].is_null());
+        let sub = request(
+            &mut c,
+            "SUBSCRIBE",
+            Some("VOICE_CHANNEL_SELECT"),
+            json!({}),
+            "c",
+        );
+        assert_eq!(sub["evt"], "VOICE_CHANNEL_SELECT");
+        let err = request(&mut c, "SUBSCRIBE", Some("SPEAKING_START"), json!({}), "d");
+        assert_eq!(err["evt"], "ERROR");
+
+        // The page joins a channel: the subscribed event is pushed.
+        vhub.update(voice_snapshot(false));
+        let (_, e) = read_frame(&mut c).unwrap();
+        assert_eq!(
+            (e["cmd"].as_str(), e["evt"].as_str()),
+            (Some("DISPATCH"), Some("VOICE_CHANNEL_SELECT"))
+        );
+        assert_eq!(e["data"]["channel_id"], "100");
+
+        let sel = request(&mut c, "GET_SELECTED_VOICE_CHANNEL", None, json!({}), "e");
+        assert_eq!(sel["data"]["name"], "Squad");
+        assert_eq!(sel["data"]["voice_states"][1]["user"]["username"], "pal");
+        let vs = request(&mut c, "GET_VOICE_SETTINGS", None, json!({}), "f");
+        assert_eq!(vs["data"]["mute"], true);
+        let auth = request(
+            &mut c,
+            "AUTHENTICATE",
+            None,
+            json!({"access_token":"x"}),
+            "g",
+        );
+        assert_eq!(auth["data"]["user"]["id"], "1");
+
+        // Channel-scoped subscriptions only see their channel.
+        request(
+            &mut c,
+            "SUBSCRIBE",
+            Some("SPEAKING_START"),
+            json!({"channel_id":"100"}),
+            "h",
+        );
+        vhub.update(voice_snapshot(true));
+        let (_, e) = read_frame(&mut c).unwrap();
+        assert_eq!(e["evt"], "SPEAKING_START");
+        assert_eq!(e["data"], json!({"user_id":"2","channel_id":"100"}));
+        // A second client subscribing while someone talks is told straight away.
+        let mut late = UnixStream::connect(&sock).unwrap();
+        late.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        late.write_all(&frame(OP_HANDSHAKE, &json!({"v":1,"client_id":"1"})))
+            .unwrap();
+        read_frame(&mut late).unwrap();
+        request(
+            &mut late,
+            "SUBSCRIBE",
+            Some("SPEAKING_START"),
+            json!({"channel_id":"100"}),
+            "z",
+        );
+        let (_, e) = read_frame(&mut late).unwrap();
+        assert_eq!(
+            (e["evt"].as_str(), e["data"]["user_id"].as_str()),
+            (Some("SPEAKING_START"), Some("2"))
+        );
+        // SPEAKING_STOP was never subscribed: the next frame is the reply, not an event.
+        vhub.update(voice_snapshot(false));
+        let ping = request(&mut c, "GET_VOICE_SETTINGS", None, json!({}), "i");
+        assert_eq!(ping["cmd"], "GET_VOICE_SETTINGS");
+
+        // Presence still works on the same socket.
+        let act = request(
+            &mut c,
+            "SET_ACTIVITY",
+            None,
+            json!({"pid":1,"activity":{"state":"s"}}),
+            "j",
+        );
+        assert_eq!(act["data"]["state"], "s");
+    }
+
+    #[test]
+    fn voice_is_off_unless_enabled() {
+        let dir = tmpdir("novoice");
+        let sock = serve_ipc_with_voice(&dir, Arc::new(Hub::default()), None).unwrap();
+        let mut c = UnixStream::connect(&sock).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(&frame(OP_HANDSHAKE, &json!({"v":1,"client_id":"1"})))
+            .unwrap();
+        let (_, ready) = read_frame(&mut c).unwrap();
+        assert!(ready["data"]["config"].get("rustcord_voice").is_none());
+        let sel = request(&mut c, "GET_SELECTED_VOICE_CHANNEL", None, json!({}), "a");
+        assert!(sel["data"].is_null());
+    }
+
+    #[test]
+    fn voice_reports_need_the_token() {
+        let hub = voice::Hub::default();
+        let state = json!({"channel": {"id": "100", "name": "n"}});
+        let msg =
+            |tok: &str| json!({"type":"rustcord-voice","token":tok,"state":state}).to_string();
+        assert!(!apply_voice_report(&msg("wrong"), &hub, "secret"));
+        assert!(!apply_voice_report(&msg("secre"), &hub, "secret"));
+        assert!(!apply_voice_report("not json", &hub, "secret"));
+        assert!(hub.snapshot().channel.is_none());
+        assert!(apply_voice_report(&msg("secret"), &hub, "secret"));
+        assert_eq!(hub.snapshot().channel.unwrap().id, "100");
     }
 
     #[test]

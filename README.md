@@ -20,7 +20,8 @@ This is an early build. Read "Not done" before relying on it.
 
 ### Verified here
 - `rustcord-core` (URL policy, settings, XDG paths, single instance, theme engine, icon
-  generation): 54 unit tests pass (including Rich Presence over a real socket and both websocket transports).
+  generation, voice bridge, page script): 75 unit tests pass (including Rich Presence and the
+  voice commands over a real socket, and both websocket transports).
 - The generated window icon PNG decodes correctly in Pillow, and the theme injection script
   applies, is idempotent and cannot inject markup in a real Chromium page
   (`python3 scripts/verify_assets.py`).
@@ -28,14 +29,24 @@ This is an early build. Read "Not done" before relying on it.
   uses, start in headless Chromium against a stub discord.com page: 179 / 373 plugins
   register and settings persist (`python3 scripts/verify_mods.py <bundle.user.js>...`).
   That is the page-side half only; the CEF injection path itself has never run.
+- The **Themes tab** in those same real bundles (`python3 scripts/verify_themes_tab.py
+  <bundle.user.js>...`): themes-folder files listed, a `.css` upload, ticking and unticking
+  (applied to and removed from the page), online links, the QuickCSS editor, deleting; on both
+  Equicord and Vencord.
+- The **game overlay on Rustcord** (`scripts/overlay_e2e.sh`, virtual display with Window Maker):
+  Rustcord's page script reads stand-in Discord voice stores in headless Chromium, the voice
+  bridge serves them on `discord-ipc-0`, and WMDiscord shows the channel as an overlay, with
+  speaking, mute and deafen live, and hides it when you leave
+  (`python3 scripts/verify_voice_bridge.py` runs the page-to-socket half alone: 12 checks).
 - `rustcord` (the CEF application) **type-checks and passes clippy `-D warnings`** against the
   real cef-rs 156.6.0 bindings (`--features dox`).
 
 - `rustcord-qt` (Qt WebEngine frontend) **runs** in a virtual display against a local stand-in
   for discord.com (`scripts/qt_e2e/run.sh <Equicord.user.js>`): real Equicord bundle with 373
   plugins at document start, `quick.css`, a CSP-blocked external stylesheet made to load by the
-  DevTools bypass, WebRTC APIs, a desktop notification arriving on D-Bus, and a simulated game's
-  Rich Presence reaching the page and being cleared again.
+  DevTools bypass, WebRTC APIs, a desktop notification arriving on D-Bus, a simulated game's
+  Rich Presence reaching the page and being cleared again, the Themes tab code in place, and the
+  page's voice channel arriving on the socket through the voice bridge.
 
 - The Qt **settings window** (`rustcord-qt --settings`, tray menu, Ctrl+,) opens in a virtual
   display; toggling checkboxes with the keyboard changed `settings.json` and created the autostart
@@ -73,6 +84,8 @@ This is an early build. Read "Not done" before relying on it.
 | Selective notifications and unread badges (Qt build): per-server allow/block list, DMs switch, freedesktop notification daemon or XDG portal, tray-icon count, launcher badge | `core/notify.rs`, `crates/qt/src/notify.rs` |
 | Settings window (Qt build): switches, choices, accent colour, themes, autostart; each change is validated and saved by the same code as `config set`. Open with the tray menu, Ctrl+, or `rustcord-qt --settings` | `core/edit.rs`, `qt/src/shim.cpp` |
 | Browser RPC websocket on `127.0.0.1:6463..6472` (Discord's own origins plus `rpc_browser_origins`; native tools without an Origin) | `core/rpc.rs` |
+| Game overlay: voice bridge from the Discord page to the `discord-ipc` socket (Discord's read-only voice RPC), and WMDiscord started with Rustcord | `core/voice.rs`, `core/rpc.rs`, `core/page/voice.js`, `core/overlay.rs` |
+| Working **Themes** tab for Vencord/Equicord's web builds: upload, themes folder, online links, QuickCSS editor, and actually applying them | `core/page.rs`, `core/page/themes.js` |
 | XDG config and data directories, no hard-coded paths, no systemd | `core/paths.rs` |
 
 ## Build
@@ -164,6 +177,26 @@ The bundle is verified against its recorded hash on every start. Updating is man
 (`mods update`), because the bundle runs with full page privileges. Plain CSS themes still
 go in `~/.config/rustcord/themes/` and `quick.css`, with or without a mod client.
 
+### The Themes tab
+
+The web builds Rustcord loads ship a dead Themes page ("Themes are not supported on the
+Userscript"), and their code that applies themes and QuickCSS is compiled out. Rustcord patches
+that page (a small, checked string patch; the bundle runs unpatched if the stub is not found) and
+does the applying itself, so in **Settings → Equicord (or Vencord) → Themes** you can:
+
+- **Upload** `.css` themes. They are kept in Rustcord's browser profile.
+- See every `.css` in `~/.config/rustcord/themes/`, marked *themes folder*. These are read when
+  Rustcord starts.
+- **Tick or untick** any of them. The change applies to the page immediately.
+- Paste **online theme links**, one per line. Equicord gets a tick box per link. Start a line
+  with `@light` or `@dark` to use that link in only that mode.
+- Turn **QuickCSS** on or off and edit it in an editor that applies as you type (Esc closes it).
+  The *Edit QuickCSS* buttons elsewhere in the mod open the same editor.
+
+The mod's own toolbar theme menu reads the same list (not tested). Online themes load through
+the same CSP bypass as above. A themes-folder file ticked here *and* listed in `themes` in
+`settings.json` is applied twice (harmless).
+
 ## Selective notifications (Qt build)
 
 Choose which servers may raise desktop notifications and unread badges:
@@ -206,6 +239,45 @@ simulated page (connect, set, clear on close, rejected origins, bad version and 
 not with a real web game. Not implemented: Flatpak socket sharing. Set `"rpc": false` to turn
 all of it off.
 
+## Game overlay
+
+Discord's in-game overlay does not exist on Linux, and Rustcord's web page offers no voice RPC to
+overlays. Rustcord now bridges that gap. Turn it on:
+
+```
+rustcord config set overlay on      # needs rpc on (the default)
+```
+
+Rustcord then:
+
+1. Reads the voice channel you are in **from the Discord page itself**: who is in it, who is
+   talking, and mute and deafen. A small page script uses Discord's own data stores and sends
+   only that, read-only, to Rustcord over loopback. A per-run random token stops anything else
+   from posting.
+2. Answers Discord's read-only voice RPC on its `discord-ipc` socket (`GET_SELECTED_VOICE_CHANNEL`,
+   `GET_VOICE_SETTINGS`, and `SUBSCRIBE` to `VOICE_STATE_*`, `SPEAKING_*`, `VOICE_CHANNEL_SELECT`
+   and `VOICE_SETTINGS_UPDATE`). There is no OAuth, because only programs running as you can
+   reach that socket.
+3. Starts **[WMDiscord](wmdiscord/)** (`overlay_command`, default `wmdiscord --hide-panel`; `none`
+   to start nothing) and stops it when Rustcord quits. WMDiscord shows the channel over
+   fullscreen games, click-through, on Window Maker and other X11 window managers. Install it
+   with `wmdiscord/scripts/install.sh`.
+
+![WMDiscord showing a Rustcord voice channel](wmdiscord/docs/screenshots/overlay-on-rustcord.png)
+
+<sub>From `scripts/overlay_e2e.sh`: a stand-in Discord page, Rustcord's real voice bridge, and WMDiscord
+in a virtual X server. The names and channel are made up.</sub>
+
+Any other overlay that speaks Discord's local RPC voice commands works too. WMDiscord is a
+separate GPL-2.0-only program; Rustcord only starts it. On CEF the page is granted Chromium's
+**loopback** network permission (Discord origins only, never LAN access). Without it, Chromium
+blocks a public page from reaching `127.0.0.1`, which the arRPC bridge also needs.
+
+Off by default: while it is on, any program running as you can read who is in your voice channel.
+**Not verified** against the real discord.com. The store names Rustcord reads
+(`VoiceStateStore`, `SpeakingStore` and the others) are Discord's internal ones and can change.
+If they do, the overlay simply shows nothing.
+
 ## Not done (honest list)
 
 - **CEF build never run**, see above. The Qt build ran only against a stand-in page.
@@ -216,8 +288,10 @@ all of it off.
   picker or nothing; Qt 6.7+ gets a simple list dialog (uncompiled here); Qt below 6.7 cannot
   select a source.
 - **Vencord/Equicord**: plugins that need Vesktop's native layer (`VencordNative`) are
-  unavailable; cross-origin requests use a `fetch` shim, so hosts without CORS headers fail.
-  Equicloud sync is not implemented.
+  unavailable (themes and QuickCSS are now provided by Rustcord, see above); cross-origin
+  requests use a `fetch` shim, so hosts without CORS headers fail. Equicloud sync is not
+  implemented. Equicord's ThemeLibrary plugin adds links to the list, but its own browser was
+  not tested.
 - **Rich Presence**: the browser RPC handles `SET_ACTIVITY` only. Game detection exists but was only
   tested against a fake process table and a hand-written list.
 - **Global shortcuts and badge count**: not implemented (no portable way on plain X11 without
@@ -227,9 +301,10 @@ all of it off.
   switches; `mod_client`, notification rules and `extra_switches` are still CLI or JSON. No Slint
   interface.
 - **Plugin system (WASM)**: not started, no placeholder on purpose.
-- **Overlay**: Rustcord itself has none. The separate [WMDiscord](wmdiscord/) program draws a
-  voice overlay over games on Window Maker/X11, but it reads voice state from the **official**
-  Discord desktop client, because Rustcord's web client exposes no voice RPC.
+- **Overlay**: X11 only (WMDiscord); Wayland compositors get none. Qt WebEngine builds based on
+  Chromium 142 or newer may block the page's loopback connection (Local Network Access), which
+  only the CEF build grants; Qt 6.4 (Chromium 102) is fine. No overlay controls (mute from the
+  overlay): the bridge is read-only on purpose.
 - **Packaging**: `.desktop` file, `scripts/install-qt.sh`, an untested Flatpak recipe and a
   draft Chimera `cports` template (`packaging/chimera/template.py`, never built; needs a release
   tag, the repo URL and a checksum). No ebuild, apk or AppImage.
@@ -243,6 +318,7 @@ crates/core   pure logic, fully unit-tested, no CEF
 crates/app    the CEF application (binary: rustcord)
 crates/qt     the Qt WebEngine application (binary: rustcord-qt), C++ shim in src/shim.cpp
 packaging/    desktop entry, icon, Flatpak recipe, draft Chimera template
-scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
+scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test,
+              overlay_e2e.sh = overlay on Rustcord, verify_*.py = headless Chromium checks)
 wmdiscord/    WMDiscord, a separate GPL-2.0-only GNUstep voice overlay for Window Maker (own README)
 ```

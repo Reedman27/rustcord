@@ -52,9 +52,18 @@ and no auth mode was chosen, app mode is used.
 Both answer `PING`, handle `CLOSE`, and cap frames at 4 MiB.
 
 **Rustcord's Rich Presence server** also listens on these sockets. WMDiscord recognises its
-`READY` (user id `1045800378228281345`, username `rustcord`), closes that connection and tries
-the next endpoint. Rustcord's browser client has no voice RPC, so the overlay needs the official
-client.
+`READY` (user id `1045800378228281345`, username `rustcord`):
+
+- With Rustcord's **voice bridge** on (`rustcord config set overlay on`), the `READY` carries
+  `config.rustcord_voice: true`. WMDiscord then uses that socket like the real client's, but
+  skips OAuth: it sends `AUTHENTICATE` with a placeholder token, and Rustcord returns the user
+  who is signed in to the page. The voice data comes from Discord's web page inside Rustcord.
+  Rustcord also sends `SPEAKING_START` straight away for anyone who is already talking when
+  you subscribe.
+- Without it, Rustcord only implements `SET_ACTIVITY`. WMDiscord closes that connection and
+  tries the next endpoint.
+
+If the official client is running too, its websocket is tried first and wins.
 
 ## Session
 

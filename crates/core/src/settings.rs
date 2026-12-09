@@ -15,6 +15,8 @@ pub const MIN_WIDTH: i32 = 940;
 pub const MIN_HEIGHT: i32 = 500;
 pub const DEFAULT_WIDTH: i32 = 1280;
 pub const DEFAULT_HEIGHT: i32 = 720;
+/// WMDiscord, the Window Maker / X11 game overlay in `wmdiscord/`.
+pub const DEFAULT_OVERLAY_COMMAND: &str = "wmdiscord --hide-panel";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -63,6 +65,14 @@ pub struct Settings {
     pub mod_csp_bypass: bool,
     /// Which servers may notify, and unread badges (Qt frontend).
     pub notifications: NotifySettings,
+    /// Game overlay: share the voice channel you are in with voice overlays over the
+    /// Rich Presence socket (needs `rpc`), and start `overlay_command` with Rustcord.
+    /// Off by default because any program running as you can then read who is in your
+    /// voice channel.
+    pub overlay: bool,
+    /// Overlay program started while `overlay` is on; empty to start none. Split on
+    /// whitespace, no shell.
+    pub overlay_command: String,
 }
 
 impl Default for Settings {
@@ -85,6 +95,8 @@ impl Default for Settings {
             rpc_browser_origins: Vec::new(),
             mod_csp_bypass: true,
             notifications: NotifySettings::default(),
+            overlay: false,
+            overlay_command: DEFAULT_OVERLAY_COMMAND.to_string(),
         }
     }
 }

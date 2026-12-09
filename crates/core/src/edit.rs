@@ -17,6 +17,8 @@ pub const KEYS: &[&str] = &[
     "close_to_tray",
     "rpc",
     "rpc_detect_games",
+    "overlay",
+    "overlay_command",
     "mod_csp_bypass",
     "accent_color",
     "color_scheme",
@@ -44,6 +46,17 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
         "close_to_tray" => s.close_to_tray = parse_bool(value)?,
         "rpc" => s.rpc = parse_bool(value)?,
         "rpc_detect_games" => s.rpc_detect_games = parse_bool(value)?,
+        "overlay" => s.overlay = parse_bool(value)?,
+        "overlay_command" => {
+            if value.len() > 1024 || value.contains(['\n', '\0']) {
+                return Err("overlay_command must be one line".into());
+            }
+            s.overlay_command = if value == "none" {
+                String::new()
+            } else {
+                value.trim().to_string()
+            }
+        }
         "mod_csp_bypass" => s.mod_csp_bypass = parse_bool(value)?,
         "accent_color" => {
             s.accent_color = if value == "none" {
@@ -236,6 +249,26 @@ pub fn fields(s: &Settings, config_dir: &Path, autostart_on: bool) -> Vec<Field>
             "Run `rpc update-games` once to download the game list.",
             s.rpc_detect_games,
         ),
+        boolean(
+            "overlay",
+            "Game overlay",
+            "Voice overlay over games",
+            "Shares your voice channel with overlays on this computer and starts WMDiscord.",
+            s.overlay,
+        ),
+        Field {
+            key: "overlay_command".into(),
+            group: "Game overlay",
+            label: "Overlay program".into(),
+            help: "Started with Rustcord while the overlay is on; none for no program.",
+            kind: "text",
+            options: vec![],
+            value: if s.overlay_command.is_empty() {
+                "none".into()
+            } else {
+                s.overlay_command.clone()
+            },
+        },
         boolean(
             "disable_background_throttling",
             "Advanced",

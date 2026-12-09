@@ -162,6 +162,12 @@ pub fn load_script(data_dir: &Path, c: ModClient, custom: Option<&Path>) -> Resu
 /// `GM_xmlhttpRequest` is a `fetch` shim (subject to CORS), which covers the requests
 /// the clients make to hosts that allow cross-origin access.
 pub fn wrap_script(src: &str) -> String {
+    wrap_script_with(src, "")
+}
+
+/// [`wrap_script`], with `tail` run after the bundle in the same scope (so it sees the
+/// bundle's top-level `var Vencord`).
+pub fn wrap_script_with(src: &str, tail: &str) -> String {
     format!(
         "(function(){{if(window.__rustcordMod)return;window.__rustcordMod=true;\
 var unsafeWindow=window;\
@@ -171,7 +177,7 @@ fetch(o.url,{{method:o.method||'GET',headers:o.headers,body:o.data,signal:c.sign
 var h=[];r.headers.forEach(function(v,k){{h.push(k+': '+v)}});\
 if(o.onload)o.onload({{status:r.status,statusText:r.statusText,response:b,responseText:typeof b==='string'?b:'',finalUrl:r.url,responseHeaders:h.join('\\r\\n')}});}});}})\
 .catch(function(e){{if(o.onerror)o.onerror(e)}});\
-return {{abort:function(){{c.abort()}}}};}}\n{src}\n}})();"
+return {{abort:function(){{c.abort()}}}};}}\n{src}\n;{tail}\n}})();"
     )
 }
 

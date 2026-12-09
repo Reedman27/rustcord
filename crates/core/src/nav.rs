@@ -44,6 +44,16 @@ pub fn is_discord_url(url: &str) -> bool {
     }
 }
 
+/// Chromium's `LOOPBACK_NETWORK` permission bit (CEF `cef_permission_request_types_t`).
+pub const PERMISSION_LOOPBACK_NETWORK: u32 = 1 << 27;
+
+/// Local Network Access: may a page reach 127.0.0.1? Only Discord's own pages, and only for
+/// the loopback permission (Rustcord's Rich Presence bridge and voice bridge live there).
+/// Never local-network (LAN) access, and never mixed with any other permission.
+pub fn grant_loopback(origin: &str, requested: u32) -> bool {
+    requested == PERMISSION_LOOPBACK_NETWORK && is_discord_url(origin)
+}
+
 /// Whether the main frame may navigate to `url` inside the app window. Discord's own hosts,
 /// plus the two internal pages Chromium and Discord use themselves: `about:blank` (the
 /// initial document of pop-out windows) and Chromium's offline error page.
@@ -95,6 +105,27 @@ pub fn deep_link_url(branch: Branch, uri: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn loopback_permission_only_for_discord() {
+        assert!(grant_loopback(
+            "https://discord.com",
+            PERMISSION_LOOPBACK_NETWORK
+        ));
+        assert!(!grant_loopback(
+            "https://evil.example",
+            PERMISSION_LOOPBACK_NETWORK
+        ));
+        assert!(!grant_loopback("https://discord.com", 1 << 26)); // LAN
+        assert!(!grant_loopback(
+            "https://discord.com",
+            PERMISSION_LOOPBACK_NETWORK | 4096
+        ));
+        assert!(!grant_loopback(
+            "http://discord.com",
+            PERMISSION_LOOPBACK_NETWORK
+        ));
+    }
 
     #[test]
     fn accepts_discord_hosts() {

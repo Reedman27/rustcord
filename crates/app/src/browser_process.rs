@@ -83,24 +83,30 @@ wrap_browser_process_handler! {
     }
 }
 
-/// If a mod client is enabled, read and verify its bundle and pass it to the renderer.
+/// The document-start page script: the voice bridge (game overlay on) and the verified
+/// Vencord/Equicord bundle with Rustcord's Themes tab. Handed to the renderer, which cannot
+/// read files itself.
 fn mod_extra_info(cfg: &config::Config) -> Option<DictionaryValue> {
-    use rustcord_core::{mods, paths};
-    let client = cfg.settings.mod_client?;
-    let custom = cfg.settings.mod_script.as_deref().map(std::path::Path::new);
-    match mods::load_script(&paths::data_dir(), client, custom) {
-        Ok(src) => {
-            let dict = dictionary_value_create()?;
-            let wrapped = mods::wrap_script(&src);
-            dict.set_string(
-                Some(&CefString::from(crate::renderer::EXTRA_KEY)),
-                Some(&CefString::from(wrapped.as_str())),
-            );
-            Some(dict)
+    use rustcord_core::{mods, page, paths, rpc};
+    let bundle = cfg.settings.mod_client.and_then(|client| {
+        let custom = cfg.settings.mod_script.as_deref().map(std::path::Path::new);
+        match mods::load_script(&paths::data_dir(), client, custom) {
+            Ok(src) => Some(src),
+            Err(e) => {
+                eprintln!("rustcord: {} not loaded: {e}", client.name());
+                None
+            }
         }
-        Err(e) => {
-            eprintln!("rustcord: {} not loaded: {e}", client.name());
-            None
-        }
+    });
+    let voice = rpc::voice_token().map(|t| (rpc::BRIDGE_PORT, t));
+    let script = page::compose(voice, bundle.as_deref(), &cfg.config_dir);
+    if script.is_empty() {
+        return None;
     }
+    let dict = dictionary_value_create()?;
+    dict.set_string(
+        Some(&CefString::from(crate::renderer::EXTRA_KEY)),
+        Some(&CefString::from(script.as_str())),
+    );
+    Some(dict)
 }

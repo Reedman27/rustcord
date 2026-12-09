@@ -50,6 +50,13 @@ pub fn discover(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The CSS of `<dir>/<name>.css`, if the name is valid and the file is within the size cap.
+pub fn read_theme(dir: &Path, name: &str) -> Option<String> {
+    valid_theme_name(name)
+        .then(|| read_css(&dir.join(format!("{name}.css"))))
+        .flatten()
+}
+
 fn read_css(path: &Path) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() as usize > MAX_CSS_BYTES {
@@ -284,11 +291,19 @@ mod tests {
     fn bypass_needed_only_for_remote_themes() {
         let d = tmpdir("remote");
         fs::write(d.join("themes/local.css"), "a{color:red}").unwrap();
-        fs::write(d.join("themes/online.css"), "@import url(https://x.test/t.css);").unwrap();
+        fs::write(
+            d.join("themes/online.css"),
+            "@import url(https://x.test/t.css);",
+        )
+        .unwrap();
         assert!(!needs_csp_bypass(&d, &["local".into()]));
         assert!(needs_csp_bypass(&d, &["local".into(), "online".into()]));
         assert!(!needs_csp_bypass(&d, &[]));
-        fs::write(d.join("quick.css"), "a{background:url(https://x.test/i.png)}").unwrap();
+        fs::write(
+            d.join("quick.css"),
+            "a{background:url(https://x.test/i.png)}",
+        )
+        .unwrap();
         assert!(needs_csp_bypass(&d, &[]));
     }
 }

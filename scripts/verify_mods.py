@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: LGPL-3.0-or-later
-"""Run the real Vencord/Equicord userscript builds, wrapped exactly as Rustcord wraps them,
-in headless Chromium against a stub discord.com page. Usage: verify_mods.py <bundle.user.js>..."""
-import subprocess, sys, pathlib
+"""Run the real Vencord/Equicord userscript builds, wrapped exactly as Rustcord wraps them
+(page script: bundle with the Themes tab patch), in headless Chromium against a stub
+discord.com page. Usage: verify_mods.py <bundle.user.js>..."""
+import os, subprocess, sys, pathlib, tempfile
 from playwright.sync_api import sync_playwright
 
 root = pathlib.Path(__file__).resolve().parent.parent
 ok = True
 with sync_playwright() as pw:
-    b = pw.chromium.launch()
+    exe = "/opt/pw-browsers/chromium"
+    b = pw.chromium.launch(**({"executable_path": exe} if os.path.isfile(exe) else {}))
     for path in sys.argv[1:]:
         src = pathlib.Path(path).read_bytes()
         wrapped = subprocess.run(
-            ["cargo", "run", "-q", "-p", "rustcord-core", "--example", "dump", "--", "mod-script"],
+            ["cargo", "run", "-q", "-p", "rustcord-core", "--example", "dump", "--", "page-script",
+             tempfile.mkdtemp(prefix="rustcord-mods-")],
             input=src, capture_output=True, check=True, cwd=root).stdout.decode()
         page = b.new_page()
         errs = []

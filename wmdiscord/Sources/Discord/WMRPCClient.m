@@ -10,8 +10,10 @@
 #include <unistd.h>
 
 /* Rustcord (and arRPC-style servers) answer on discord-ipc-N and the browser
-   RPC ports but only implement SET_ACTIVITY.  Recognise them by their READY
-   user so the real Discord client on another socket is found instead. */
+   RPC ports.  Recognise Rustcord by its READY user: with its voice bridge on it
+   says so (config.rustcord_voice) and answers the voice commands from the
+   Discord web app it runs; otherwise it only implements SET_ACTIVITY and is
+   skipped so the real Discord client on another socket is found instead. */
 #define WM_RUSTCORD_READY_USER_ID @"1045800378228281345"
 
 typedef enum {
@@ -46,6 +48,8 @@ static void *WMWorkerEntry(void *opaque);
 - (NSArray *)_endpoints;
 - (WMSessionResult)_runSession:(id<WMRPCTransport>)transport;
 - (WMAuthResult)_authenticate:(id<WMRPCTransport>)transport;
+- (WMAuthResult)_sendAuthenticate:(NSString *)accessToken transport:(id<WMRPCTransport>)transport
+                          rejected:(BOOL *)rejected;
 - (NSDictionary *)_request:(NSString *)command arguments:(NSDictionary *)arguments
     event:(NSString *)event transport:(id<WMRPCTransport>)transport error:(NSDictionary **)errorData;
 - (void)_handleMessage:(NSDictionary *)message;
@@ -266,13 +270,22 @@ static void *WMWorkerEntry(void *opaque);
                 WMLog([NSString stringWithFormat:@"%@ refused the handshake: %@", [transport endpointDescription],
                     [WMDict([message objectForKey:@"data"]) objectForKey:@"message"]]);
         }
-        NSDictionary *readyUser = WMDict([WMDict([ready objectForKey:@"data"]) objectForKey:@"user"]);
-        if (ready && [WMStr([readyUser objectForKey:@"id"]) isEqualToString:WM_RUSTCORD_READY_USER_ID]) {
-            WMLog([NSString stringWithFormat:@"Skipping %@: that is Rustcord's Rich Presence server, which has no voice data.",
-                [transport endpointDescription]]);
+        NSDictionary *readyData = WMDict([ready objectForKey:@"data"]);
+        NSDictionary *readyUser = WMDict([readyData objectForKey:@"user"]);
+        BOOL rustcord = ready && [WMStr([readyUser objectForKey:@"id"]) isEqualToString:WM_RUSTCORD_READY_USER_ID];
+        id voiceFlag = [WMDict([readyData objectForKey:@"config"]) objectForKey:@"rustcord_voice"];
+        BOOL rustcordVoice = rustcord && [voiceFlag respondsToSelector:@selector(boolValue)] && [voiceFlag boolValue];
+        if (rustcord && !rustcordVoice) {
+            WMLog([NSString stringWithFormat:@"Skipping %@: that is Rustcord without its voice bridge "
+                "(turn on Rustcord's overlay setting to use it).", [transport endpointDescription]]);
         } else if (ready) {
-            WMLog([NSString stringWithFormat:@"Discord RPC ready on %@", [transport endpointDescription]]);
-            WMAuthResult auth = [self _authenticate:transport];
+            WMLog([NSString stringWithFormat:@"%@ ready on %@", rustcordVoice ? @"Rustcord voice bridge" : @"Discord RPC",
+                [transport endpointDescription]]);
+            /* Rustcord's socket lives in your own runtime directory and needs no OAuth. */
+            BOOL ignored = NO;
+            WMAuthResult auth = rustcordVoice
+                ? [self _sendAuthenticate:@"rustcord" transport:transport rejected:&ignored]
+                : [self _authenticate:transport];
             if (auth == WMAuthOK) {
                 NSArray *global = [NSArray arrayWithObjects:@"VOICE_CHANNEL_SELECT",
                     @"VOICE_SETTINGS_UPDATE", @"VOICE_CONNECTION_STATUS", nil];
@@ -491,11 +504,13 @@ static void *WMWorkerEntry(void *opaque);
         [self _deliverStatus:@"Connected — not in a voice channel"];
         return;
     }
-    [self _setChannelSubscriptions:channelID transport:transport];
     id states = [channel objectForKey:@"voice_states"];
     WMLog([NSString stringWithFormat:@"Voice channel %@ with %lu member(s)", channelID,
         (unsigned long)([states isKindOfClass:[NSArray class]] ? [states count] : 0)]);
+    /* Roster first, then subscribe: events the subscriptions bring in at once (who is
+       already speaking) must find the members, or the model drops them. */
     [self _deliverEvent:@"VOICE_CHANNEL_DATA" data:[NSDictionary dictionaryWithObject:channel forKey:@"channel"]];
+    [self _setChannelSubscriptions:channelID transport:transport];
     NSString *name = WMStr([channel objectForKey:@"name"]);
     [self _deliverStatus:[NSString stringWithFormat:@"Connected — %@", name ? name : @"voice channel"]];
 }

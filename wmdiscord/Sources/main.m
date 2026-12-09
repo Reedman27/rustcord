@@ -94,6 +94,13 @@ int main(int argc, const char **argv)
         [pool drain];
         return 0;
     }
+    if (running && [options objectForKey:@"hide-panel"]) {
+        /* A background start (autostart, or Rustcord starting its overlay) while one is
+           already running: nothing to do, it finds the new voice source by itself. */
+        fprintf(stderr, "WMDiscord is already running (pid %d).\n", (int)running);
+        [pool drain];
+        return 0;
+    }
     if (running) {
         /* Launching again (e.g. from the dock) brings the panel back. */
         fprintf(stderr, "WMDiscord is already running (pid %d); toggling its panel.\n", (int)running);

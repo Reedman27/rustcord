@@ -40,10 +40,12 @@ impl Handler {
 
     fn on_after_created(&mut self, browser: Option<&mut Browser>) {
         if let Some(browser) = browser.cloned() {
-            // Mod clients load themes/plugin assets from other hosts, which Discord's CSP
-            // blocks; the extensions strip CSP headers, here the main browser bypasses CSP.
+            // Mod clients load themes/plugin assets from other hosts, and the voice bridge
+            // talks to 127.0.0.1, which Discord's CSP blocks; the extensions strip CSP
+            // headers, here the main browser bypasses CSP.
             let cfg = config::get();
             let needs_bypass = cfg.settings.mod_client.is_some()
+                || rustcord_core::rpc::voice_token().is_some()
                 || theme::needs_csp_bypass(&cfg.config_dir, &cfg.settings.themes);
             if self.browser_list.is_empty() && needs_bypass {
                 if let Some(host) = browser.host() {
@@ -316,6 +318,26 @@ wrap_permission_handler! {
                 callback.cancel();
             }
             1
+        }
+
+        /// Local Network Access: Discord's page may reach Rustcord's own loopback servers
+        /// (the Rich Presence bridge and the voice bridge for overlays). Everything else
+        /// keeps Chromium's default handling.
+        fn on_show_permission_prompt(
+            &self,
+            _browser: Option<&mut Browser>,
+            _prompt_id: u64,
+            requesting_origin: Option<&CefString>,
+            requested_permissions: u32,
+            callback: Option<&mut PermissionPromptCallback>,
+        ) -> i32 {
+            let origin = requesting_origin.map(|o| o.to_string()).unwrap_or_default();
+            let Some(callback) = callback else { return 0 };
+            if config::get().settings.rpc && nav::grant_loopback(&origin, requested_permissions) {
+                callback.cont(PermissionRequestResult::ACCEPT);
+                return 1;
+            }
+            0
         }
     }
 }

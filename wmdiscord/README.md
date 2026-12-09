@@ -67,7 +67,7 @@ fullscreen "game" (the red area). No real accounts or servers appear.</sub>
 - Live roster, speaking, mute, deafen, server-suppressed, people joining and leaving
 - Avatars from Discord's CDN, cached on disk; initials until they load
 - Reconnects by itself when Discord restarts. If you cancel the approval prompt, it waits for you instead of asking again and again.
-- Coexists with [Rustcord](../README.md): it recognises Rustcord's Rich Presence socket and keeps looking for the real client
+- **Works with [Rustcord](../README.md)**: turn on Rustcord's `overlay` setting and WMDiscord shows the voice channel you are in *inside Rustcord*, with no official client and no sign-in. Rustcord can start it for you.
 
 ## Install
 
@@ -94,6 +94,11 @@ make
 Start the Discord desktop client, then run `wmdiscord`. The first time,
 Discord asks you to authorize the connection. Click **Authorize**. Join a
 voice channel and start a game.
+
+**Using Rustcord instead?** Run `rustcord config set overlay on` and restart
+Rustcord. It starts WMDiscord itself, and there is nothing to authorize.
+
+![WMDiscord showing a voice channel from Rustcord](docs/screenshots/overlay-on-rustcord.png)
 
 No Discord handy? `wmdiscord --demo` shows a simulated channel, and
 `wmdiscord --demo --overlay=always` puts the game overlay on screen right away.
@@ -186,6 +191,7 @@ screen helps a lot.
 
 **Verified here**, on Ubuntu 24.04 with GNUstep GUI 0.30, GCC Objective-C and Window Maker 0.96:
 - It builds with no warnings, and the three unit-test suites pass (voice model, game detection, websocket framing and hotkey parsing).
+- With Rustcord, `scripts/overlay_e2e.sh` in the Rustcord repository passes: a stand-in Discord page feeds Rustcord's real voice bridge, and WMDiscord shows the channel over the desktop, with speaking, mute and deafen live.
 - `Tests/e2e/run.sh` passes 11 checks in a virtual X server running Window Maker. Against a stand-in Discord, the overlay appears over a fullscreen game on its own and stays on top while the game raises itself. Clicks reach the game, the overlay stays under a screen locker, and it hides when the game quits. Sign-in goes through StreamKit and skips a Rustcord-style decoy. The token file is `0600`, and the remote-control flags work. The IPC transport, reconnecting after Discord restarts, and waiting after a declined prompt were tested by hand the same way.
 
 **Not verified** (no Discord account or GPU here):
@@ -196,7 +202,7 @@ screen helps a lot.
 - **Color emoji** in names show as `?`, because GNUstep's text system cannot draw color fonts.
 - **Arabic and Hebrew names** are not shaped right to left, because GNUstep has no bidirectional text layout.
 - **Wayland** is not supported. Games running in XWayland under a Wayland compositor are not covered.
-- **The Rustcord web client** has no voice RPC, so WMDiscord needs the official desktop client running.
+- **With Rustcord**, voice data comes from Discord's web page through Rustcord's voice bridge. That page code reads Discord's internal stores, which Discord can rename at any time.
 
 ## License and credits
 

@@ -182,21 +182,24 @@ fn main() -> ExitCode {
     if settings.rpc {
         rustcord_core::rpc::start(&settings, &paths::data_dir());
     }
+    // Stopped again when main returns.
+    let _overlay = rustcord_core::overlay::start(&settings);
     notify::init(settings.notifications.clone());
 
-    let mod_script = settings
-        .mod_client
-        .and_then(|c| {
-            let custom = settings.mod_script.as_deref().map(std::path::Path::new);
-            match mods::load_script(&paths::data_dir(), c, custom) {
-                Ok(s) => Some(mods::wrap_script(&s)),
-                Err(e) => {
-                    eprintln!("rustcord: {} not loaded: {e}", c.name());
-                    None
-                }
+    // Document-start script: voice bridge (overlay on) and the mod bundle with Rustcord's
+    // Themes tab.
+    let bundle = settings.mod_client.and_then(|c| {
+        let custom = settings.mod_script.as_deref().map(std::path::Path::new);
+        match mods::load_script(&paths::data_dir(), c, custom) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("rustcord: {} not loaded: {e}", c.name());
+                None
             }
-        })
-        .unwrap_or_default();
+        }
+    });
+    let voice = rustcord_core::rpc::voice_token().map(|t| (rustcord_core::rpc::BRIDGE_PORT, t));
+    let mod_script = rustcord_core::page::compose(voice, bundle.as_deref(), &config_dir);
     let css = theme::build_css(
         &config_dir,
         &settings.themes,

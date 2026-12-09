@@ -41,7 +41,15 @@ GPL-2.0-only program.
 - Unit tests for game detection and websocket framing. An end-to-end test with Xvfb, Window
   Maker, a stand-in Discord and a stand-in game.
 
+- **Rustcord support:** WMDiscord uses Rustcord's voice bridge (its `discord-ipc` socket with
+  `config.rustcord_voice`), so the overlay works with Rustcord and no official client. Rustcord
+  starts it with its `overlay` setting.
+- A background start (`--hide-panel`) while WMDiscord is already running does nothing, instead
+  of toggling the running panel.
+
 ### Changed
+- The channel roster is handed to the model *before* subscribing to the channel's events, so
+  a `SPEAKING_START` that arrives straight away is not dropped.
 - `WMOverlayView` became `WMPanelView` (no fake titlebar). `WMX11Hints` became `WMX11` and
   `WMX11Watcher`.
 - Licensing and authorship are unchanged: GPL-2.0-only.

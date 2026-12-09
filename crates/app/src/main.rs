@@ -107,6 +107,8 @@ fn main() -> ExitCode {
     if settings.rpc {
         rustcord_core::rpc::start(&settings, &paths::data_dir());
     }
+    // Stopped again when main returns.
+    let _overlay = rustcord_core::overlay::start(&settings);
 
     let profile = CefString::from(profile_dir.to_string_lossy().as_ref());
     let cef_settings = Settings {
