@@ -20,6 +20,9 @@ use std::time::Duration;
 use rustcord_core::nav;
 use serde_json::{json, Value};
 
+/// Largest `/json/list` body we accept (a page list is a few KiB).
+const MAX_BODY: usize = 1 << 20;
+
 /// A free loopback port. There is a small race between releasing and Chromium binding it,
 /// acceptable for a local helper; if it loses, the bypass is simply unavailable.
 pub fn free_port() -> Option<u16> {
@@ -48,8 +51,15 @@ fn http_get(port: u16, path: &str) -> Option<String> {
                 .lines()
                 .find_map(|l| l.strip_prefix("content-length:"))
                 .and_then(|v| v.trim().parse().ok())?;
-            if buf.len() >= pos + 4 + len {
-                return String::from_utf8(buf[pos + 4..pos + 4 + len].to_vec()).ok();
+            // The port is loopback but unauthenticated: another local process could have
+            // bound it first, so never trust the length (huge values would overflow the
+            // slice bounds below or make us buffer without end).
+            if len > MAX_BODY {
+                return None;
+            }
+            let end = pos + 4 + len;
+            if buf.len() >= end {
+                return String::from_utf8(buf[pos + 4..end].to_vec()).ok();
             }
         }
         let n = s.read(&mut chunk).ok()?;

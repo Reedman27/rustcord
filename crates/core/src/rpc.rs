@@ -272,7 +272,12 @@ fn handle_ws(stream: TcpStream, hub: &Hub) {
         }
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let Ok(mut ws) = tungstenite::accept_hdr(stream, callback) else {
+    // The bridge only pushes to clients and never needs to read a large message; without a
+    // cap tungstenite would buffer up to 64 MiB from any local process.
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME))
+        .max_frame_size(Some(MAX_FRAME));
+    let Ok(mut ws) = tungstenite::accept_hdr_with_config(stream, callback, Some(config)) else {
         return;
     };
     let _ = ws
