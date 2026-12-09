@@ -263,7 +263,7 @@ scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display
 ## Development & AI Assistance
 
 Rustcord was developed with substantial assistance from Anthropic's Claude AI
-models.
+models, Claude Opus and Claude Sonnet 5.5.
 
 These models assisted with software architecture, implementation, debugging,
 code reviews, testing, documentation, and ongoing development.
