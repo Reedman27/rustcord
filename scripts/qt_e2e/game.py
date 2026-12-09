@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Reedman27
 # SPDX-License-Identifier: LGPL-3.0-or-later
 import socket,struct,json,sys,time,os
 p=os.path.join(os.environ['XDG_RUNTIME_DIR'],'discord-ipc-0')

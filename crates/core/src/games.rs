@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Automatic game detection for Rich Presence, like arRPC's process scanner: running
 //! processes are matched against Discord's public "detectable applications" list and shown

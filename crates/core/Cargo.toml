@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Reedman27
+# SPDX-License-Identifier: LGPL-3.0-or-later
 [package]
 name = "rustcord-core"
 description = "Rustcord logic that does not depend on CEF: URL policy, settings, paths, single instance"

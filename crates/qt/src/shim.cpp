@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Qt WebEngine window for Rustcord. Policy (navigation rules, settings, themes, plugins, mods,
 // presence) lives in Rust; this file only owns the windows, profile and Qt plumbing.

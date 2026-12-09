@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Reedman27
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # Build Rustcord and assemble a runnable directory in dist/rustcord.
 #
@@ -36,6 +37,18 @@ for f in "$cef_dir"/*; do
         *) cp -r "$f" "$out"/ ;;
     esac
 done
+
+# License texts: Rustcord's, the Rust crates compiled in, and CEF/Chromium's own (the CEF
+# distribution's LICENSE.txt and Chromium's credits, from the directory above Release/).
+cp COPYING COPYING.LESSER "$out/"
+python3 scripts/third_party_licenses.py rustcord "$out/THIRD_PARTY_LICENSES.txt"
+cef_root=$(dirname "$cef_dir")
+for f in "$cef_root"/LICENSE* "$cef_root"/README* "$cef_dir"/*CREDITS* "$cef_root"/*/*CREDITS*; do
+    [ -f "$f" ] && cp "$f" "$out/CEF-$(basename "$f")"
+done
+if ! ls "$out"/CEF-LICENSE* >/dev/null 2>&1; then
+    echo "warning: CEF's LICENSE.txt was not found near $cef_dir; ship it with any copy you share." >&2
+fi
 
 # chrome-sandbox only works when setuid root. Without it Chromium falls back to user
 # namespaces if the kernel allows them; if neither works, set "sandbox": false in

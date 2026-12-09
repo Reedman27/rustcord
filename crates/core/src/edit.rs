@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Editing settings: one validated path shared by the command line (`config set`) and the
 //! settings window, plus the XDG autostart entry. Pure logic, no CEF or Qt.

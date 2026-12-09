@@ -1,6 +1,7 @@
 # Rustcord
 
 [![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue.svg)](COPYING.LESSER)
+[![REUSE compliant](https://img.shields.io/badge/REUSE-compliant-green.svg)](https://reuse.software/)
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org)
 [![Linux](https://img.shields.io/badge/platform-Linux%20(glibc%20%26%20musl)-FCC624?logo=linux&logoColor=black)](#install)
 [![Qt 6 WebEngine](https://img.shields.io/badge/Qt%206-WebEngine-41CD52?logo=qt&logoColor=white)](#install)
@@ -282,10 +283,25 @@ Logic belongs in `crates/core` with a unit test; the frontends should only wire 
 
 ## License and credits
 
-Rustcord is released under the GNU Lesser General Public License, version 3 or later
-(`LGPL-3.0-or-later`); every source file carries an SPDX header. `COPYING.LESSER` is the
-license text. © 2026 Reedman27.
+[![REUSE compliant](https://img.shields.io/badge/REUSE-compliant-green.svg)](https://reuse.software/)
+
+Rustcord is free software under the **GNU Lesser General Public License, version 3 or later**
+(`LGPL-3.0-or-later`). © 2026 Reedman27.
+
+| File | What it is |
+|---|---|
+| [`COPYING.LESSER`](COPYING.LESSER) | The LGPL-3.0 text, verbatim from the FSF |
+| [`COPYING`](COPYING) | The GPL-3.0 text, verbatim from the FSF. The LGPL is written as additional permissions on top of the GPL, so both must ship together. This is **not** a second license. |
+| `LICENSES/`, `REUSE.toml` | Machine-readable licensing per the [REUSE](https://reuse.software/) specification; every file carries an SPDX header. Check with `reuse lint`. |
+| `THIRD_PARTY_LICENSES.txt` | Generated at install time by `scripts/third_party_licenses.py`: the license texts of every Rust crate compiled into the binary (all MIT, Apache-2.0, BSD, ISC, Zlib, Unicode or similar permissive licenses, which are LGPL-compatible). Installed to `share/licenses/rustcord/`. |
+
+**If you share a built copy** (a package, a tarball, a Flatpak), ship `COPYING`, `COPYING.LESSER`
+and `THIRD_PARTY_LICENSES.txt` with it, and offer the source code of the version you built. The
+install script, `build.sh`, the Flatpak recipe and the Chimera template already place the license
+files. The CEF build also copies CEF/Chromium's own license and credits next to the binary;
+the Qt build uses your distribution's Qt WebEngine (LGPL-3.0), linked dynamically.
 
 - No code was copied from Vesktop, Vencord or other reference projects; behaviour was reimplemented in Rust.
-- [Vencord](https://github.com/Vendicated/Vencord) and [Equicord](https://github.com/Equicord/Equicord) are downloaded from their official releases at your request and are not part of Rustcord.
+- [Vencord](https://github.com/Vendicated/Vencord) and [Equicord](https://github.com/Equicord/Equicord) (GPL-3.0) are not part of Rustcord and are not distributed with it; they are downloaded from their official releases only when you ask for them.
 - Built on [Qt WebEngine](https://doc.qt.io/qt-6/qtwebengine-index.html) and [CEF](https://bitbucket.org/chromiumembedded/cef) via [cef-rs](https://github.com/tauri-apps/cef-rs).
+- Discord is a trademark of Discord Inc. Rustcord is not affiliated with or endorsed by Discord.

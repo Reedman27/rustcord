@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Renderer-process side: runs the Vencord/Equicord bundle at document start.
 //!

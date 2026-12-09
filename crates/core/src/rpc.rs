@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Rich Presence for the web app, compatible with games that speak Discord's local IPC
 //! protocol (`$XDG_RUNTIME_DIR/discord-ipc-N`) and with the arRPC bridge plugin that Vencord

@@ -1,3 +1,4 @@
+# SPDX-FileCopyrightText: 2026 Reedman27
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # DRAFT cports template for Chimera Linux (Qt WebEngine frontend). NOT BUILT OR TESTED:
 # it was written without access to a Chimera system or the cports tree.
@@ -16,7 +17,7 @@ build_style = "cargo"
 make_build_args = ["-p", "rustcord-qt"]
 make_install_args = ["--path", "crates/qt"]
 make_check_args = ["-p", "rustcord-core"]
-hostmakedepends = ["cargo-auto-vendor", "pkgconf"]
+hostmakedepends = ["cargo-auto-vendor", "pkgconf", "python"]
 makedepends = ["qt6-qtbase-devel", "qt6-qtwebengine-devel", "rust-std"]
 depends = ["qt6-qtwebengine"]
 pkgdesc = "Native Discord client hosting the web app in Qt WebEngine"
@@ -35,3 +36,6 @@ def post_install(self):
     )
     self.install_license("COPYING.LESSER")
     self.install_license("COPYING")
+    # Notices of the Rust crates compiled into the binary (MIT/BSD/Apache require them).
+    self.do("python3", "scripts/third_party_licenses.py", "rustcord-qt", "THIRD_PARTY_LICENSES.txt")
+    self.install_license("THIRD_PARTY_LICENSES.txt")

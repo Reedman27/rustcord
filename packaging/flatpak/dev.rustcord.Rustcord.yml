@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Reedman27
+# SPDX-License-Identifier: LGPL-3.0-or-later
 # Flatpak build for musl distributions such as Chimera Linux.
 # Official CEF (Chromium) builds are glibc-only, so they cannot run natively on musl;
 # Flatpak supplies the glibc runtime. Build with scripts/flatpak.sh.
@@ -35,6 +37,9 @@ modules:
       - sh scripts/build.sh
       - mkdir -p /app/lib /app/bin /app/share/applications /app/share/icons/hicolor/256x256/apps
       - cp -r dist/rustcord /app/lib/rustcord
+      - mkdir -p /app/share/licenses/dev.rustcord.Rustcord
+      - cp dist/rustcord/COPYING dist/rustcord/COPYING.LESSER dist/rustcord/THIRD_PARTY_LICENSES.txt /app/share/licenses/dev.rustcord.Rustcord/
+      - sh -c 'cp dist/rustcord/CEF-* /app/share/licenses/dev.rustcord.Rustcord/ 2>/dev/null || true'
       - |
         printf '#!/bin/sh\nexec /app/lib/rustcord/rustcord "$@"\n' > /app/bin/rustcord
         chmod +x /app/bin/rustcord

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! URL policy. Only Discord's own hosts may load inside the app window;
 //! everything else is handed to the system browser. Parsing uses the `url`

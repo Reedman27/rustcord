@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Command-line subcommands shared by both frontends (no browser engine involved):
 //! `mods`, `config`, `themes`, `plugins`, `autostart`, `notify`, `rpc`. They go through

@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! User plugins: small JavaScript files in `<config>/plugins/<name>.js`, each enabled by
 //! name in settings.json (`"plugins": ["name"]`). They complement Vencord / Equicord for

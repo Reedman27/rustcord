@@ -1,3 +1,5 @@
+# SPDX-FileCopyrightText: 2026 Reedman27
+# SPDX-License-Identifier: LGPL-3.0-or-later
 [package]
 name = "rustcord"
 description = "Rustcord: Rust desktop client hosting the official Discord web app in CEF (no Electron)"

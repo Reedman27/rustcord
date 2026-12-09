@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Theme engine: user CSS files, online theme links and an accent colour, turned into one
 //! script that installs a `<style>` element in the page. Pure logic, no CEF or Qt.

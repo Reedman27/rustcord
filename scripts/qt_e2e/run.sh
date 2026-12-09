@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-FileCopyrightText: 2026 Reedman27
 # SPDX-License-Identifier: LGPL-3.0-or-later
 # End-to-end check of the Qt frontend in a virtual display, no Discord account or internet:
 # discord.com is mapped to a local HTTPS stub that reports what it sees. Verifies that the

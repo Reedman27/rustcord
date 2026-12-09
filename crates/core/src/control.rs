@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! The settings window's backend: a JSON request in, a JSON reply out. Keeping it here, in
 //! pure Rust, means the window (C++/Qt) holds no policy and everything it can do is covered

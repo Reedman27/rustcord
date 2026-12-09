@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Content-Security-Policy bypass for the Discord page through Chromium's DevTools protocol.
 //!

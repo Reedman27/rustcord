@@ -18,6 +18,21 @@ Each finding lists how it was verified. "Fixed" means a test now fails without t
 | 8 | Low | Downloads | The shared download helper accepted any URL scheme and sent no `User-Agent`. | Fixed: https only, `User-Agent: Rustcord`, size cap enforced by every caller. |
 | 9 | Low | UI | (Found while building the editor) closing an editor with Escape or the window's close button discarded unsaved edits without asking. | Fixed and checked in a virtual display. |
 
+## Licensing (LGPL-3.0-or-later)
+
+| # | Severity | Finding | Status |
+|---|---|---|---|
+| L1 | High | `COPYING` (the GPL-3.0 text) had been deleted. The LGPL-3.0 only consists of additional permissions on the GPL-3.0 and says both texts must be conveyed together. | Restored. |
+| L2 | High | Both license files had been reflowed and edited (`(C)` became `©`, line breaks removed). The licenses allow verbatim copies only. | Replaced with the FSF texts, byte-identical to gnu.org (sha256 `3972dc97…` GPL-3.0, `e3a994d8…` LGPL-3.0). |
+| L3 | Medium | Built binaries contain about 150 MIT / Apache-2.0 / BSD / ISC crates whose licenses require their notices to travel with the binary. Nothing shipped them. | `scripts/third_party_licenses.py` collects them from the real dependency graph for the target platform (runtime dependencies only) and fails if a notice is missing; install-qt.sh, build.sh, the Flatpak recipe and the Chimera template install it. `cef` / `cef-dll-sys` ship no license file and are used under Apache-2.0, one of their two offered licenses. |
+| L4 | Medium | The CEF build bundles Chromium without its license and credits. | build.sh copies CEF's `LICENSE.txt` and Chromium credits next to the binary and warns if they are missing. |
+| L5 | Low | Nine config and packaging files had no SPDX header; no file carried a copyright line. | Every file has `SPDX-FileCopyrightText` and `SPDX-License-Identifier`; `REUSE.toml` covers files that cannot hold a comment. `reuse lint`: compliant with REUSE 3.3. |
+
+Dependency licenses checked with `cargo metadata`: all are LGPL-3.0-compatible (MIT, Apache-2.0,
+BSD-2/3-Clause, ISC, Zlib, Unicode-3.0, Unlicense, 0BSD, bzip2-1.0.6, CDLA-Permissive-2.0). No
+GPL-only or proprietary crate is linked. Qt WebEngine (LGPL-3.0) is linked dynamically.
+Vencord / Equicord (GPL-3.0) are never distributed with Rustcord; the user downloads them.
+
 ## Security decisions made in this round
 
 - **Plugins are never enabled on import**, enabling one asks for confirmation, and there is no

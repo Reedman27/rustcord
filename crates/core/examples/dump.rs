@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Dev helper for the verification scripts in `scripts/`.
 //!   cargo run -q -p rustcord-core --example dump -- png <size>     > icon.png

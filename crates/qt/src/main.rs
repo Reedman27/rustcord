@@ -1,3 +1,4 @@
+// SPDX-FileCopyrightText: 2026 Reedman27
 // SPDX-License-Identifier: LGPL-3.0-or-later
 //! Rustcord on Qt WebEngine: the frontend for systems where Chromium Embedded Framework
 //! has no build (musl, e.g. Chimera Linux). Same settings, themes, mods and Rich Presence
