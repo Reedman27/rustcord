@@ -1,79 +1,101 @@
-# Overlay behavior and configuration
+# Overlay and panel
 
-> **Experimental / not fully verified:** These are behaviors implemented or attempted in the 0.3.2 source. The reported 0.3.1 Window Maker demo did not visibly appear, and the 0.3.2 follow-up was not verified end-to-end. The complete overlay has not been validated.
+WMDiscord draws voice state in three places:
 
-## Visual design
+| Surface | What it is | Managed by Window Maker? |
+|---|---|---|
+| **Game overlay** | Avatar/name pills in a corner of the monitor the game is on | No: override-redirect, shaped, click-through |
+| **Panel** | The roster window with a titlebar | Yes: a normal titled window, floating and on every workspace by default |
+| **App icon** | The live icon in the dock or on the desktop | Yes: GNUstep's appicon window |
 
-WMDiscord 0.3.2 uses a compact, square-cornered, beveled panel inspired by Window Maker and classic NeXTSTEP titlebars: raised title strip, three small metal title controls, inset channel display, alternating participant rows, circular avatars, and restrained speaking highlights. It avoids rounded, neon-heavy Discord-clone styling.
+## When the game overlay shows
 
-## Automatic visibility
+`WMDiscordOverlayMode` (or `--overlay=`) decides:
 
-- Default mode: the overlay stays visible so connection and authorization status are inspectable, even before joining voice.
-- Demo mode: `./WMDiscord.app/WMDiscord --demo` always shows the simulated roster.
-- Discreet mode: `./WMDiscord.app/WMDiscord --hide-until-voice` hides until Discord selects a voice channel.
+- `auto` (default): only while the focused window looks like a game *and* you are in a voice channel.
+- `always`: whenever you are in a voice channel, over whatever is focused.
+- `never`: off.
 
-## Placement
+**Ctrl+Alt+I** (or `wmdiscord --toggle-overlay`) hides it for now without changing the mode. Press it again to bring it back.
 
-- Drag the panel to any location. The origin is saved in `NSUserDefaults` and restored next launch.
-- The WMDiscord application menu has Position → Top Left / Top Right / Bottom Left / Bottom Right presets.
-- Corner placement uses the current screen's visible work area, leaving a 22-point margin.
+### What counts as a game
 
-## Click-through
+The watcher looks at the focused toplevel's client window (`_NET_ACTIVE_WINDOW`, or input focus if
+the window manager does not set it) and checks these rules in order. The first rule that matches
+decides.
 
-Press **Ctrl+Alt+O** to toggle X11 pointer pass-through. With pass-through enabled, mouse clicks and pointer movement go to the window/game underneath. Press the same global hotkey again to restore interaction and dragging. The state is saved between runs. This uses X Shape 1.1 `ShapeInput`; if the X server does not support that extension, the app logs that click-through could not be applied.
+1. The class or instance matches **your** `WMDiscordGameClasses`. It is a game.
+2. It matches **your** `WMDiscordIgnoreClasses` or the built-in ignore list. It is not a game.
+   The built-in list covers browsers, video players, image and PDF viewers, screen lockers, OBS,
+   Discord, Rustcord, Steam's own windows and WMDiscord itself.
+3. It is an override-redirect window (menus, tooltips, lockers). It is not a game.
+4. It matches a built-in game pattern: `steam_app_*`, `*.exe` (Wine/Proton), `gamescope`,
+   `steam_proton`, `minecraft*` or `retroarch`. It is a game.
+5. It is `_NET_WM_STATE_FULLSCREEN`, or it covers its whole monitor (borderless fullscreen). It is
+   a game. Set `WMDiscordFullscreenIsGame NO` to turn this rule off.
 
-## Avatars
-
-Voice-state payloads contain user ID and avatar hash fields. WMDiscord downloads custom avatars from Discord's CDN in the background and caches them under:
-
-```text
-~/.cache/wmdiscord/avatars/
-```
-
-Images are capped at 2 MiB, checked for an image content type, and written atomically. Users without a custom avatar use Discord's default avatar bucket. The first frame of animated avatars is expected to display; animated playback has not yet been validated on GNUstep.
-
-Avatar fetching requires an internet connection to `cdn.discordapp.com`. If a profile image cannot be fetched, WMDiscord keeps rendering a generated initial instead of blocking or failing the row.
-
-## Unicode names
-
-Names remain UTF-8/NSString text from the Discord RPC payload. Before AppKit initializes, the process forces `GNUSTEP_STRING_ENCODING=NSUTF8StringEncoding`; this matters because GNUstep documents a legacy ISO-8859-1 default for string encoding. The app configures `NSFont` preferred families and sets a broad PostScript-name fallback list and uses NotoSans-Regular when available. UI width clipping occurs on composed-character boundaries, so combining sequences, surrogate pairs, flags, and joined emoji are not cut in half.
-
-The GNUstep GUI docs describe the encoding environment and the need to select fonts with suitable script coverage: <https://www.gnustep.org/resources/documentation/User/Gui/LanguageSetup.html>. Fontconfig provides script-specific fallback when a preferred font lacks a glyph; see <https://wiki.archlinux.org/title/Fonts>.
-
-On EndeavourOS / Arch install a broad set of fonts:
+Patterns are case-insensitive shell globs (`*`, `?`) matched against both parts of `WM_CLASS`.
+To find a window's class, run `xprop WM_CLASS` and click the window.
 
 ```sh
-yay -S --needed fontconfig noto-fonts noto-fonts-cjk noto-fonts-emoji
-fc-cache -f
-./scripts/check-fonts.sh
+defaults write WMDiscord WMDiscordGameClasses '("Factorio", "love")'
+defaults write WMDiscord WMDiscordIgnoreClasses '("krita", "blender")'
 ```
 
-If one particular symbol still displays as an empty box, its exact code point may not exist in the installed fonts. Run `fc-match` diagnostics and add that script's font family, or send the exact character sequence (not a token or secret) so we can identify the coverage needed.
+The panel footer tells you what the watcher decided: *game detected* or *not a game (ignored)*.
 
-For EndeavourOS / Arch, install common fallback families:
+### Staying on top
 
-```sh
-yay -S --needed noto-fonts noto-fonts-cjk noto-fonts-emoji
-```
+Window Maker stacks fullscreen windows above "keep on top" windows, so a normal floating window
+cannot stay over a game. The overlay therefore bypasses the window manager (override-redirect).
+The watcher raises it again whenever another window is stacked above it, at most every 50 ms.
 
-`noto-fonts` covers broad scripts and symbols; `noto-fonts-cjk` adds Chinese/Japanese/Korean glyphs; `noto-fonts-emoji` adds emoji glyphs. Some niche scripts may need their corresponding Noto family. GNUstep's NSFont API supports an ordered preferred-font fallback list; the Cairo/fontconfig backend and installed font coverage determine the final glyph.
+It will **not** raise itself above a screen locker. A locker is an override-redirect window that
+covers a whole monitor and has no `WM_STATE` client inside it. Window Maker's own frames are
+override-redirect too, but they contain a client, so they are not mistaken for lockers.
 
-## Games and fullscreen behavior
+The overlay has an empty X input region, so every click and scroll goes to the game. It never
+takes keyboard focus, and it sets `_NET_WM_BYPASS_COMPOSITOR=2` so that compositors do not
+unredirect the game because of it.
 
-WMDiscord asks the X11 window manager to keep the borderless utility window above normal windows and on all workspaces. It does not take focus when refreshing its roster, This is intended to keep the overlay visible when the game receives focus.
+## Preferences
 
-There is an important X11 limitation: the EWMH recommended stacking order puts a focused `_NET_WM_STATE_FULLSCREEN` window above `_NET_WM_WINDOW_TYPE_UTILITY` and `_NET_WM_STATE_ABOVE` windows. Games/compositors may also bypass composition for fullscreen rendering. Therefore no ordinary managed X11 window can promise to appear over every exclusive/true-fullscreen game. The supported compatibility target is **windowed or borderless-windowed** mode. Some games may still cover the overlay; test per game and compositor.
+Set these with `defaults write WMDiscord <key> <value>` and restart WMDiscord. Most of them are
+also in the app menu.
 
-Reference: [Extended Window Manager Hints — stacking order](https://specifications.freedesktop.org/wm/latest-single/#idm45801755101760).
+| Key | Default | Meaning |
+|---|---|---|
+| `WMDiscordOverlayMode` | `auto` | `auto`, `always` or `never` |
+| `WMDiscordOverlayCorner` | `top-left` | `top-left`, `top-right`, `bottom-left`, `bottom-right` |
+| `WMDiscordOverlayOnlySpeaking` | `NO` | List only people who are talking |
+| `WMDiscordOverlayMaxRows` | `8` | Further people show as a `+N` pill |
+| `WMDiscordGameClasses` | `()` | Extra game patterns; these beat every other rule |
+| `WMDiscordIgnoreClasses` | `()` | Extra patterns that are never games |
+| `WMDiscordFullscreenIsGame` | `YES` | Treat any fullscreen window as a game |
+| `WMDiscordPanelVisible` | `YES` | Show the panel at startup |
+| `WMDiscordPanelFloating` | `YES` | Panel stays above normal windows and on all workspaces |
+| `WMDiscordClickThrough` | `NO` | Clicks pass through the panel's content |
+| `WMDiscordHotkeyOverlay` | `ctrl+alt+i` | Hide or show the overlay |
+| `WMDiscordHotkeyClickThrough` | `ctrl+alt+o` | Toggle click-through on the panel |
+| `WMDiscordHotkeyPanel` | `ctrl+alt+p` | Hide or show the panel |
+| `WMDiscordAuth` | `streamkit` | See [DISCORD-RPC.md](DISCORD-RPC.md) |
+| `WMDiscordTransport` | `auto` | `auto`, `ipc` or `ws` |
 
+Hotkeys are written as modifiers and a key joined with `+`. The modifiers are `ctrl`, `alt`,
+`shift` and `super`, and the key is an X keysym name (`F9`, `grave`, `o`). An empty string turns
+a hotkey off. If another program already grabs a key, WMDiscord logs it and carries on without
+that hotkey.
 
-## Window visibility troubleshooting
+`wmdiscord --reset` puts click-through, panel visibility and the panel position back to the
+defaults.
 
-The panel is a normal borderless `NSWindow` and an EWMH utility window, not a dock-type client. It paints an opaque background so it remains visible without an X11 compositor. Startup logs should include `Overlay window created` and `Overlay visible`. If those appear but no window is visible, inspect the X11 tree while the demo process is running:
+## Text
 
-```sh
-xwininfo -root -tree | grep -i -A3 -B2 WMDiscord
-xprop -root _NET_CLIENT_LIST_STACKING
-```
+Names are drawn with GNUstep's text system and Fontconfig fallback, so Latin, Greek, Cyrillic and
+CJK names render when Noto fonts are installed (`scripts/check-fonts.sh`). Two limits:
 
-`_NET_WM_WINDOW_TYPE_UTILITY` allows Window Maker to manage the window as a normal utility client. `--hide-until-voice` opts into hiding the overlay before a voice channel is selected; default and demo modes remain visible.
+- **Color emoji** render as `?`. GNUstep cannot draw color (CBDT/COLR) glyphs.
+- **Right-to-left scripts** are not shaped or reordered. GNUstep has no bidi layout.
+
+Names that do not fit are shortened with `…` on a whole character, so surrogate pairs are never
+split.

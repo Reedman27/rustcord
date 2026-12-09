@@ -1,68 +1,91 @@
-# WMDiscord architecture
-
-## Runtime overview
+# Architecture
 
 ```text
 Discord desktop client
-       │ local Unix socket
-       ▼
-WMRPCClient ───── WMOAuthStore / WMCurlRuntime
-       │ voice snapshots + events
-       ▼
-WMAppDelegate ─── WMVoiceModel ─── WMParticipant
-       │                                  │
-       ▼                                  │ user ID + avatar hash
-WMOverlayView ◄───────────────────────────┘
-       │             ▲
-       │             └── WMAvatarCache (async CDN worker + disk cache)
-       ▼
-WMX11Hints (EWMH utility/above/sticky, ShapeInput, Ctrl+Alt+O)
+   │  websocket 127.0.0.1:6463…  or  discord-ipc-N
+   ▼
+WMRPCTransport (IPC / websocket framing)
+   ▼
+WMRPCClient  (worker thread: connect → READY → auth → subscribe → events)
+   │   └── WMOAuthStore (StreamKit or OAuth2 exchange, 0600 token files) ── WMCurlRuntime
+   │ events on the main thread
+   ▼
+WMAppDelegate ── WMVoiceModel ── WMParticipant
+   │
+   ├── WMPanelView        → panel window (titled, managed by Window Maker)
+   ├── WMGameOverlayView  → overlay window (override-redirect, shaped, no input)
+   ├── WMAppIconView      → [NSApp iconWindow] content (the dock icon)
+   │        all three draw through WMDrawing and WMAvatarCache (CDN worker + disk cache)
+   │
+   └── WMX11Watcher  (thread with its own X connection)
+          ├── focused window → WMGameDetect (pure C rules) → "game on monitor N"
+          ├── keeps the overlay topmost (but under lockers)
+          └── global hotkeys (XGrabKey)
 ```
 
-## Modules
+## Threads
 
-- `Sources/App/WMAppDelegate`: application lifecycle, visible-by-default behavior, optional auto-hide until voice, menu, saved positions, demo mode, and main-thread coordination.
-- `Sources/Discord/WMRPCClient`: POSIX IPC framing, reconnect, RPC command/response handling, authorization state machine, event subscriptions, and channel snapshots.
-- `Sources/Discord/WMOAuthStore`: HTTPS authorization-code exchange and refresh, restrictive token-file permissions.
-- `Sources/Utilities/WMCurlRuntime`: process-wide `pthread_once` initialization shared by OAuth and avatar networking. `curl_global_cleanup` is deliberately not called while the app may still use libcurl.
-- `Sources/Models/WMParticipant`: normalized nickname/global name/username, avatar hash, speaking/mute/deafen/bot state. It calculates the default avatar bucket for users without a custom avatar.
-- `Sources/Models/WMVoiceModel`: channel and participant state transitions independent of AppKit.
-- `Sources/Overlay/WMOverlayView`: Window Maker / NeXTSTEP-inspired bevelled layout, Unicode-aware name clipping, participant rows, avatar drawing, drag handling.
-- `Sources/Overlay/WMAvatarCache`: asynchronous, bounded Discord CDN downloads, atomic disk cache writes, main-thread `NSImage` creation, and UI invalidation callback.
-- `Sources/Platform/WMX11Hints`: narrow Xlib integration for EWMH type/state requests, X Shape input pass-through, and global `Ctrl+Alt+O` hotkey.
+| Thread | Owns | Talks to the main thread with |
+|---|---|---|
+| Main (AppKit) | All windows, the voice model, preferences | n/a |
+| RPC worker | One transport at a time | `performSelectorOnMainThread:` with copied dictionaries |
+| X watcher | Its own `Display *` | `performSelectorOnMainThread:` only when something changes |
+| Avatar worker | libcurl easy handles | Writes PNGs to disk, then notifies the main thread |
 
-## Unicode
+The watcher never touches AppKit objects. The main thread only gives it plain values: the
+overlay's XID, the rules, and the hotkey specs.
 
-RPC JSON is decoded as UTF-8 into Foundation strings. The view does not truncate names by a raw UTF-16 code-unit count; it measures rendered width and truncates at `rangeOfComposedCharacterSequenceAtIndex:` boundaries. The app prepends Noto and broad-coverage PostScript face names to GNUstep's preferred-font fallback list. It does not pass Fontconfig family labels to `NSFont fontWithName:size:`. Correct rendering still depends on installed fonts and the GNUstep Cairo/fontconfig backend. See `OVERLAY.md` for suggested Arch packages.
+## Why the overlay works this way
 
-## Avatar cache
+**Finding the real X window.** GNUstep creates an invisible 1×1 group-leader window, which has
+the same title as the app. 0.3 searched for windows by title, found that leader, and set its
+hints and input shape on the wrong window, so the overlay never behaved. 0.4 asks the backend
+directly with `[GSCurrentServer() windowDevice:[window windowNumber]]`.
 
-The `GET_SELECTED_VOICE_CHANNEL` snapshot and voice-state dispatches contain a `user` object with the Discord ID and avatar hash. WMParticipant preserves those fields. WMAvatarCache builds a CDN URL using the ID/hash pair, bounds each response to 2 MiB, verifies HTTP 200 and an `image/*` content type, writes through a mode-0600 temporary file and atomic rename, then asks the main thread to construct an NSImage and redraw. Files are stored under `~/.cache/wmdiscord/avatars`. Missing custom avatar hashes map to Discord's default avatar bucket URL.
+**Override-redirect.** EWMH says fullscreen windows stack above `_NET_WM_STATE_ABOVE` windows,
+and Window Maker follows that. Only a window the WM does not manage can sit on top of a
+fullscreen game, so the overlay is made override-redirect before it is first mapped. The cost
+is that nothing else restacks it for us, so the watcher does. It checks the stacking order
+(`XQueryTree`) whenever a `ConfigureNotify`/`MapNotify` arrives on the root window, and raises
+the overlay when something is above it.
 
-## X11 overlay contract
+**Shape.** The bounding shape is a 1-bit mask of rounded pills and circles, so the game shows
+between them even without a compositor. The input shape is empty, so the X server delivers
+every pointer event to the window below.
 
-- The GNUstep panel is located by title through XQueryTree. `NSWindow windowNumber` is never assumed to be an XID.
-- EWMH marks it as a utility window with above/sticky/skip-taskbar/skip-pager requests and asks compositors not to bypass composition for the overlay itself.
-- X Shape 1.1 `ShapeInput` is set to an empty region for pointer pass-through and reset to the default region for interaction.
-- A small POSIX pthread monitors a passive root-window grab for `Ctrl+Alt+O`; it marshals the toggle to the AppKit main thread.
-- EWMH cannot guarantee placement above a focused fullscreen window: the recommended stacking order puts fullscreen windows above dock/above windows. Borderless-windowed mode is the practical compatibility target.
+**Locker rule.** A full-monitor override-redirect window *without* a `WM_STATE` client inside
+it (xscreensaver, i3lock, xsecurelock and the like) is treated as a locker, and the overlay
+will not raise above it. Window Maker's frames are override-redirect too, but they contain a
+client.
 
-## Threading contract
+**X errors.** Xlib has one process-wide error handler. `WMX11InstallErrorHandler` chains to
+GNUstep's handler. It swallows errors only on connections that WMDiscord registered (the
+watcher's display), and records them per thread so the caller can check
+`WMX11TakeError()`. Windows that disappear mid-query are therefore not fatal.
 
-The RPC worker owns the Discord socket. The avatar worker owns avatar HTTP transfers and disk writes. The hotkey worker owns its Xlib display connection. AppKit objects are created/drawn and delegate updates occur on the main thread. Worker-to-main notifications use `performSelectorOnMainThread:`. Stop methods signal and join workers before their owner is released.
+## Panel and app icon
 
-## IPC framing
+The panel is an ordinary titled, resizable `NSWindow`, so Window Maker draws its titlebar, and
+miniaturize, shading and workspaces all work. "Floating" sets `_NET_WM_STATE_ABOVE` and
+`_NET_WM_STATE_STICKY`. Closing it hides it. The app keeps running, and the dock icon or a
+second launch brings it back.
 
-Each Discord IPC message has an 8-byte header followed by JSON bytes:
+The app icon is GNUstep's `iconWindow`, which Window Maker docks. `WMAppIconView` draws Window
+Maker's own tile image and then the state on top: offline, connected, in voice, someone talking,
+you muted, and the people count.
 
-| Offset | Size | Value |
-|---:|---:|---|
-| 0 | 4 | opcode, little-endian uint32 |
-| 4 | 4 | payload length, little-endian uint32 |
-| 8 | N | UTF-8 JSON payload |
+## Control
 
-The client caps payloads at 4 MiB, handles partial reads/writes, and responds to opcode PING with PONG.
+`main.m` writes `$XDG_RUNTIME_DIR/wmdiscord.pid`. `--toggle-overlay`, `--toggle-panel`,
+`--reconnect` and `--quit` send `SIGUSR1`, `SIGUSR2`, `SIGHUP` and `SIGTERM`. A second plain
+launch sends `SIGUSR2`. The signal handlers only set flags. A 0.25 s timer on the main thread
+acts on them.
 
-## Verification status
+## Tests
 
-The 0.3.1 source compiled on the original EndeavourOS + Window Maker test system, but the reported demo run did not display a visible window. A 0.3.2 follow-up was prepared but not verified end-to-end. Avatar rendering, click-through, and game-overlay behavior remain unverified as a complete end-to-end experience.
+| Suite | Covers |
+|---|---|
+| `Tests/test_voice_model.m` | Roster transitions, speaking, NSNull values, self flag, channel switches, avatar buckets |
+| `Tests/test_game_detect.c` | Every rule and its precedence, monitor coverage, multi-monitor lookup |
+| `Tests/test_protocol.m` | Websocket frames (all length encodings, truncation, RSV, size cap), hotkey parsing |
+| `Tests/e2e/run.sh` | Xvfb + Window Maker + a stand-in Discord (`fake_discord.py`) + a fullscreen fake game: 11 checks |

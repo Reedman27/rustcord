@@ -11,7 +11,8 @@ License: GNU LGPL, version 3 or later (`LGPL-3.0-or-later`); every source file c
 SPDX header. `COPYING.LESSER` is the license; `COPYING` is the GPLv3 text, which the LGPLv3
 incorporates by reference and which must ship with it. It is not a second, dual license.
 No code was copied from the reference projects (Vesktop, Vencord and others); behaviour was
-reimplemented in Rust.
+reimplemented in Rust. The `wmdiscord/` directory is a separate program under GPL-2.0-only
+(its own `LICENSE`); it is not linked into Rustcord.
 
 ## Status
 
@@ -226,7 +227,9 @@ all of it off.
   switches; `mod_client`, notification rules and `extra_switches` are still CLI or JSON. No Slint
   interface.
 - **Plugin system (WASM)**: not started, no placeholder on purpose.
-- **Overlay**: not started.
+- **Overlay**: Rustcord itself has none. The separate [WMDiscord](wmdiscord/) program draws a
+  voice overlay over games on Window Maker/X11, but it reads voice state from the **official**
+  Discord desktop client, because Rustcord's web client exposes no voice RPC.
 - **Packaging**: `.desktop` file, `scripts/install-qt.sh`, an untested Flatpak recipe and a
   draft Chimera `cports` template (`packaging/chimera/template.py`, never built; needs a release
   tag, the repo URL and a checksum). No ebuild, apk or AppImage.
@@ -241,4 +244,5 @@ crates/app    the CEF application (binary: rustcord)
 crates/qt     the Qt WebEngine application (binary: rustcord-qt), C++ shim in src/shim.cpp
 packaging/    desktop entry, icon, Flatpak recipe, draft Chimera template
 scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
+wmdiscord/    WMDiscord, a separate GPL-2.0-only GNUstep voice overlay for Window Maker (own README)
 ```

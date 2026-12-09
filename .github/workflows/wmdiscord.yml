@@ -1,0 +1,38 @@
+name: WMDiscord
+
+on:
+  push:
+    paths: ["wmdiscord/**", ".github/workflows/wmdiscord.yml"]
+  pull_request:
+    paths: ["wmdiscord/**", ".github/workflows/wmdiscord.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: wmdiscord
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gnustep-devel gobjc \
+            libx11-dev libxext-dev libxrandr-dev libcurl4-openssl-dev \
+            xvfb wmaker xdotool python3 x11-utils
+      - name: Build
+        run: |
+          . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          make
+      - name: Unit tests
+        run: |
+          . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          ./scripts/test.sh
+      - name: End-to-end test (Xvfb + Window Maker)
+        run: |
+          . /usr/share/GNUstep/Makefiles/GNUstep.sh
+          Tests/e2e/run.sh

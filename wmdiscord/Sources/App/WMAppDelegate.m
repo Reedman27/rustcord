@@ -1,289 +1,615 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #import "WMAppDelegate.h"
-#import "../Platform/WMX11Hints.h"
+#import "../Platform/WMX11.h"
+#import "../Overlay/WMDrawing.h"
+#include <signal.h>
 #include <stdlib.h>
+#include <unistd.h>
 
-@interface WMAppDelegate ()
-- (void)_refreshOverlay;
-- (void)_installApplicationMenu;
-- (void)_applyX11Hints;
-- (void)_tickDemo:(NSTimer *)timer;
-- (void)_saveOverlayOrigin:(NSPoint)origin;
-@end
+NSDictionary *WMCommandLineOptions = nil;
+extern NSString *WMPIDFilePath;
 
-static void WMOverlayHotkeyCallback(void *context)
+static volatile sig_atomic_t gToggleOverlay = 0, gTogglePanel = 0, gReconnect = 0, gQuit = 0;
+static void WMSignalHandler(int number)
 {
-    WMAppDelegate *delegate = (WMAppDelegate *)context;
-    [delegate performSelectorOnMainThread:@selector(toggleClickThroughFromHotkey)
-        withObject:nil waitUntilDone:NO];
+    if (number == SIGUSR1) gToggleOverlay = 1;
+    else if (number == SIGUSR2) gTogglePanel = 1;
+    else if (number == SIGHUP) gReconnect = 1;
+    else gQuit = 1;
+}
+
+static NSString *const kOverlayMode = @"WMDiscordOverlayMode";
+static NSString *const kOverlayCorner = @"WMDiscordOverlayCorner";
+static NSString *const kOnlySpeaking = @"WMDiscordOverlayOnlySpeaking";
+static NSString *const kMaxRows = @"WMDiscordOverlayMaxRows";
+static NSString *const kClickThrough = @"WMDiscordClickThrough";
+static NSString *const kPanelVisible = @"WMDiscordPanelVisible";
+static NSString *const kPanelFloating = @"WMDiscordPanelFloating";
+static NSString *const kGameClasses = @"WMDiscordGameClasses";
+static NSString *const kIgnoreClasses = @"WMDiscordIgnoreClasses";
+static NSString *const kFullscreenIsGame = @"WMDiscordFullscreenIsGame";
+static NSString *const kHotkeyOverlay = @"WMDiscordHotkeyOverlay";
+static NSString *const kHotkeyClickThrough = @"WMDiscordHotkeyClickThrough";
+static NSString *const kHotkeyPanel = @"WMDiscordHotkeyPanel";
+static NSString *const kAuth = @"WMDiscordAuth";
+static NSString *const kTransport = @"WMDiscordTransport";
+
+static NSString *WMOption(NSString *name)
+{
+    id value = [WMCommandLineOptions objectForKey:name];
+    return [value isKindOfClass:[NSString class]] ? value : nil;
+}
+
+static NSString *WMEnv(const char *name)
+{
+    const char *value = getenv(name);
+    return (value && value[0]) ? [NSString stringWithUTF8String:value] : nil;
 }
 
 static void WMConfigureUnicodeFontFallback(void)
 {
-    /* NSFont +fontWithName:size: expects a PostScript name, not a Fontconfig
-       family string.  Use known PostScript names and leave Fontconfig/Cairo
-       free to supply per-glyph fallback for CJK, Arabic, emoji, etc. */
+    /* NSFont +fontWithName:size: expects PostScript names.  Fontconfig/Cairo
+       does per-glyph fallback inside one font only, so a broad preferred list
+       is the best GNUstep can do for CJK, Arabic, symbols. */
     NSArray *preferred = [NSArray arrayWithObjects:
-        @"NotoSans-Regular", @"NotoSansCJKjp-Regular", @"NotoSansArabic-Regular",
-        @"NotoSansHebrew-Regular", @"NotoSansDevanagari-Regular",
-        @"NotoSansSymbols2-Regular", @"NotoColorEmoji", @"DejaVuSans",
-        @"FreeSans", @"LiberationSans", nil];
-    NSArray *existing = [NSFont preferredFontNames];
+        @"NotoSans-Regular", @"NotoSansCJKjp-Regular", @"NotoSansCJK-Regular", @"NotoSansArabic-Regular",
+        @"NotoSansHebrew-Regular", @"NotoSansDevanagari-Regular", @"NotoSansSymbols2-Regular",
+        @"NotoSansSymbols-Regular", @"DejaVuSans", @"FreeSans", @"LiberationSans", nil];
     NSMutableArray *fallbacks = [NSMutableArray arrayWithArray:preferred];
-    for (NSString *fontName in existing) {
+    for (NSString *fontName in [NSFont preferredFontNames])
         if ([fontName isKindOfClass:[NSString class]] && ![fallbacks containsObject:fontName])
             [fallbacks addObject:fontName];
-    }
     [NSFont setPreferredFontNames:fallbacks];
-
-    NSFont *font = [NSFont fontWithName:@"NotoSans-Regular" size:11.0];
-    if (!font) font = [NSFont userFontOfSize:11.0];
-    if (font) {
-        [NSFont setUserFont:font];
-        NSLog(@"[WMDiscord] Participant font: %@; Unicode fallback families configured.", [font fontName]);
-    } else {
-        NSLog(@"[WMDiscord] Using GNUstep default font; Unicode fallback list configured.");
-    }
 }
 
+@interface WMAppDelegate ()
+- (void)_createPanel;
+- (void)_createOverlay;
+- (void)_createAppIcon;
+- (void)_installMenu;
+- (void)_startWatcher;
+- (void)_startDiscord;
+- (void)_startDemo;
+- (void)_refresh;
+- (void)_updateOverlay;
+- (void)_applyPanelFloating;
+- (void)_checkControl:(NSTimer *)timer;
+- (void)_tickDemo:(NSTimer *)timer;
+- (void)_setPanelVisible:(BOOL)visible;
+@end
+
 @implementation WMAppDelegate
+
+/* ---- Launch ---- */
+
+- (void)applicationWillFinishLaunching:(NSNotification *)notification
+{
+    (void)notification;
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    [defaults registerDefaults:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"auto", kOverlayMode, @"top-left", kOverlayCorner,
+        [NSNumber numberWithBool:NO], kOnlySpeaking, [NSNumber numberWithInt:8], kMaxRows,
+        [NSNumber numberWithBool:NO], kClickThrough, [NSNumber numberWithBool:YES], kPanelVisible,
+        [NSNumber numberWithBool:YES], kPanelFloating, [NSNumber numberWithBool:YES], kFullscreenIsGame,
+        [NSArray array], kGameClasses, [NSArray array], kIgnoreClasses,
+        @"ctrl+alt+i", kHotkeyOverlay, @"ctrl+alt+o", kHotkeyClickThrough, @"ctrl+alt+p", kHotkeyPanel,
+        @"streamkit", kAuth, @"auto", kTransport, nil]];
+    /* The app icon must be set before the GNUstep appicon window appears. */
+    [NSApp setApplicationIconImage:WMApplicationIconImage()];
+}
 
 - (void)applicationDidFinishLaunching:(NSNotification *)notification
 {
     (void)notification;
+    WMX11InstallErrorHandler();
     WMConfigureUnicodeFontFallback();
-    _voiceModel = [[WMVoiceModel alloc] init];
-    NSArray *arguments = [[NSProcessInfo processInfo] arguments];
-    _demoMode = [arguments containsObject:@"--demo"];
-    /* Keep the overlay visible by default, including disconnected/no-channel
-       states. --hide-until-voice opts into the more discreet auto-hide mode. */
-    _alwaysVisible = ![arguments containsObject:@"--hide-until-voice"] ||
-        [arguments containsObject:@"--always-visible"];
     NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
-    _clickThrough = [defaults boolForKey:@"WMDiscordClickThrough"];
-
-    NSRect visible = [[NSScreen mainScreen] visibleFrame];
-    CGFloat width = 324.0, height = 390.0, margin = 22.0;
-    NSArray *savedOrigin = [defaults arrayForKey:@"WMDiscordOverlayOrigin"];
-    NSPoint origin = NSMakePoint(NSMaxX(visible) - width - margin, NSMinY(visible) + margin);
-    if ([savedOrigin isKindOfClass:[NSArray class]] && [savedOrigin count] == 2 &&
-        [[savedOrigin objectAtIndex:0] respondsToSelector:@selector(doubleValue)] &&
-        [[savedOrigin objectAtIndex:1] respondsToSelector:@selector(doubleValue)]) {
-        origin.x = [[savedOrigin objectAtIndex:0] doubleValue];
-        origin.y = [[savedOrigin objectAtIndex:1] doubleValue];
+    _demoMode = [WMCommandLineOptions objectForKey:@"demo"] != nil;
+    _hideUntilVoice = [WMCommandLineOptions objectForKey:@"hide-until-voice"] != nil;
+    if ([WMCommandLineOptions objectForKey:@"reset"]) {
+        [defaults removeObjectForKey:kClickThrough];
+        [defaults removeObjectForKey:kPanelVisible];
+        [defaults removeObjectForKey:@"NSWindow Frame WMDiscordPanel"];
     }
-    NSRect frame = NSMakeRect(origin.x, origin.y, width, height);
-    _panel = [[NSWindow alloc] initWithContentRect:frame
-        styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO];
-    [_panel setTitle:@"WMDiscord"];
-    [_panel setReleasedWhenClosed:NO];
-    /* Use an opaque backing surface so this remains visible without a running
-       X11 compositor. The view paints its own full background. */
-    [_panel setOpaque:YES];
-    [_panel setBackgroundColor:[NSColor colorWithCalibratedRed:0.16 green:0.18 blue:0.21 alpha:1.0]];
-    [_panel setHasShadow:YES];
-    [_panel setLevel:NSFloatingWindowLevel];
+    _overlayMode = [(WMOption(@"overlay") ?: [defaults stringForKey:kOverlayMode]) copy];
+    if (![[NSArray arrayWithObjects:@"auto", @"always", @"never", nil] containsObject:_overlayMode]) {
+        [_overlayMode release]; _overlayMode = [@"auto" copy];
+    }
+    _overlayCorner = [(WMOption(@"corner") ?: [defaults stringForKey:kOverlayCorner]) copy];
+    _onlySpeaking = [WMCommandLineOptions objectForKey:@"only-speaking"] ? YES : [defaults boolForKey:kOnlySpeaking];
+    _overlayMaxRows = (NSUInteger)MAX(1, MIN(30, [defaults integerForKey:kMaxRows]));
+    _clickThrough = [defaults boolForKey:kClickThrough];
+    _panelFloating = [defaults boolForKey:kPanelFloating];
 
-    _overlayView = [[WMOverlayView alloc] initWithFrame:NSMakeRect(0.0, 0.0, width, height)];
-    [_overlayView setDelegate:self];
-    [_panel setContentView:_overlayView];
+    _voiceModel = [[WMVoiceModel alloc] init];
     _avatarCache = [[WMAvatarCache alloc] initWithDelegate:self];
-    [_overlayView setAvatarCache:_avatarCache];
-    [_overlayView setClickThrough:_clickThrough];
-    [self _installApplicationMenu];
-    NSLog(@"[WMDiscord] Created overlay window at %.0f,%.0f size %.0fx%.0f.",
-        frame.origin.x, frame.origin.y, frame.size.width, frame.size.height);
-    [NSApp activateIgnoringOtherApps:YES];
-    [_panel makeKeyAndOrderFront:nil];
-    [_panel orderFrontRegardless];
-    [self performSelector:@selector(_applyX11Hints) withObject:nil afterDelay:0.6];
-    _x11Timer = [[NSTimer scheduledTimerWithTimeInterval:2.0 target:self selector:@selector(_applyX11Hints)
-        userInfo:nil repeats:YES] retain];
-    if (!WMStartX11HotkeyMonitor(WMOverlayHotkeyCallback, self))
-        NSLog(@"[WMDiscord] Could not register Ctrl+Alt+O global click-through hotkey.");
+    [self _createPanel];
+    [self _createOverlay];
+    [self _createAppIcon];
+    [self _installMenu];
 
-    if (_clickThrough) [self _applyX11Hints];
-    if (_demoMode) {
-        [_voiceModel setStatus:@"Demo mode — simulated voice data"];
-        [_voiceModel applyChannelSnapshot:[NSDictionary dictionaryWithObjectsAndKeys:
-            @"demo-channel", @"id", @"Test server / General", @"name", [NSArray array], @"voice_states", nil]];
-        NSArray *demo = [NSArray arrayWithObjects:
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-01", @"id", @"Sky", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-02", @"id", @"月の騎士", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-03", @"id", @"Александр", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-04", @"id", @"Mika 🎮", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-05", @"id", @"꧁ঔৣ☬RĪØT☬ঔৣ꧂", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-06", @"id", @"ليلى", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-07", @"id", @"별빛", @"username", [NSNumber numberWithBool:NO], @"bot", nil],
-            [NSDictionary dictionaryWithObjectsAndKeys:@"demo-08", @"id", @"BuildBot", @"username", [NSNumber numberWithBool:YES], @"bot", nil], nil];
-        for (NSDictionary *user in demo) {
-            NSDictionary *payload = [NSDictionary dictionaryWithObjectsAndKeys:user, @"user",
-                [NSDictionary dictionary], @"voice_state", nil];
-            [_voiceModel applyEvent:@"VOICE_STATE_CREATE" data:payload];
-        }
-        _demoSpeakingIndex = 1;
-        [_voiceModel applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:@"demo-02" forKey:@"user_id"]];
-        _demoTimer = [[NSTimer scheduledTimerWithTimeInterval:1.25 target:self
-            selector:@selector(_tickDemo:) userInfo:nil repeats:YES] retain];
-        [self _refreshOverlay];
-        return;
-    }
+    BOOL showPanel = [defaults boolForKey:kPanelVisible] && ![WMCommandLineOptions objectForKey:@"hide-panel"] &&
+        !_hideUntilVoice;
+    if (showPanel) [self _setPanelVisible:YES];
+    [self _startWatcher];
+    NSLog(@"[WMDiscord] X11 windows: panel 0x%lx, overlay 0x%lx%@.",
+        (unsigned long)WMX11WindowForNSWindow(_panel), (unsigned long)WMX11WindowForNSWindow(_overlay),
+        WMX11HasShapeExtension() ? @"" : @" (no X Shape extension: overlay is rectangular, no click-through)");
 
-    const char *applicationID = getenv("WMDISCORD_CLIENT_ID");
-    if (!applicationID || !applicationID[0]) {
-        [_voiceModel setStatus:@"Set WMDISCORD_CLIENT_ID to connect"];
-        [self _refreshOverlay];
-        return;
-    }
-    const char *secret = getenv("WMDISCORD_CLIENT_SECRET");
-    const char *redirect = getenv("WMDISCORD_REDIRECT_URI");
-    NSString *clientID = [NSString stringWithUTF8String:applicationID];
-    NSString *clientSecret = (secret && secret[0]) ? [NSString stringWithUTF8String:secret] : nil;
-    NSString *redirectURI = (redirect && redirect[0]) ? [NSString stringWithUTF8String:redirect] : nil;
-    _rpcClient = [[WMRPCClient alloc] initWithApplicationID:clientID
-        clientSecret:clientSecret redirectURI:redirectURI delegate:self];
-    [_rpcClient start];
-    [self _refreshOverlay];
+    signal(SIGUSR1, WMSignalHandler);
+    signal(SIGUSR2, WMSignalHandler);
+    signal(SIGHUP, WMSignalHandler);
+    signal(SIGTERM, WMSignalHandler);
+    signal(SIGINT, WMSignalHandler);
+    _controlTimer = [[NSTimer scheduledTimerWithTimeInterval:0.25 target:self
+        selector:@selector(_checkControl:) userInfo:nil repeats:YES] retain];
+
+    if (_demoMode) [self _startDemo];
+    else [self _startDiscord];
+    [self _refresh];
 }
 
-- (void)_installApplicationMenu
+- (void)_createPanel
 {
-    NSMenu *mainMenu = [[[NSMenu alloc] initWithTitle:@"WMDiscord"] autorelease];
-    NSMenuItem *rootItem = [[[NSMenuItem alloc] initWithTitle:@"WMDiscord" action:NULL keyEquivalent:@""] autorelease];
-    NSMenu *appMenu = [[[NSMenu alloc] initWithTitle:@"WMDiscord"] autorelease];
+    NSUInteger rows = 6;
+    NSRect visible = [[NSScreen mainScreen] visibleFrame];
+    CGFloat width = 300.0, height = [WMPanelView contentHeightForRows:rows];
+    NSRect frame = NSMakeRect(NSMaxX(visible) - width - 30.0, NSMinY(visible) + 60.0, width, height);
+    _panel = [[NSWindow alloc] initWithContentRect:frame
+        styleMask:(NSTitledWindowMask | NSClosableWindowMask | NSMiniaturizableWindowMask | NSResizableWindowMask)
+        backing:NSBackingStoreBuffered defer:NO];
+    [_panel setTitle:@"WMDiscord"];
+    [_panel setReleasedWhenClosed:NO];
+    [_panel setDelegate:(id)self];
+    [_panel setMinSize:NSMakeSize(220.0, [WMPanelView contentHeightForRows:1] + 20.0)];
+    [_panel setFrameAutosaveName:@"WMDiscordPanel"];
+    [_panel setMiniwindowImage:WMApplicationIconImage()];
+    _panelView = [[WMPanelView alloc] initWithFrame:[[_panel contentView] bounds]];
+    [_panelView setAvatarCache:_avatarCache];
+    [_panelView setClickThrough:_clickThrough];
+    [_panel setContentView:_panelView];
+}
 
-    NSMenuItem *clickItem = [[[NSMenuItem alloc] initWithTitle:@"Toggle click-through (Ctrl+Alt+O)"
-        action:@selector(toggleClickThrough:) keyEquivalent:@"o"] autorelease];
-    [clickItem setTarget:self];
-    [clickItem setKeyEquivalentModifierMask:(NSControlKeyMask | NSAlternateKeyMask)];
-    [appMenu addItem:clickItem];
+- (void)_createOverlay
+{
+    _overlayView = [[WMGameOverlayView alloc] initWithFrame:NSMakeRect(0.0, 0.0, 200.0, 32.0)];
+    [_overlayView setAvatarCache:_avatarCache];
+    _overlay = [[NSWindow alloc] initWithContentRect:NSMakeRect(0.0, 0.0, 200.0, 32.0)
+        styleMask:NSBorderlessWindowMask backing:NSBackingStoreBuffered defer:NO];
+    [_overlay setTitle:@"WMDiscord Overlay"];
+    [_overlay setReleasedWhenClosed:NO];
+    [_overlay setOpaque:YES];
+    [_overlay setHasShadow:NO];
+    [_overlay setLevel:NSScreenSaverWindowLevel];
+    [_overlay setContentView:_overlayView];
+    /* Unmanaged by the window manager: it is never decorated, never focused,
+       not on any one workspace, and EWMH stacking (fullscreen above "above")
+       does not apply to it.  Must happen before the first map. */
+    _overlayReady = WMX11MakeOverrideRedirect(_overlay);
+    if (!_overlayReady) NSLog(@"[WMDiscord] Could not prepare the game overlay window; only the panel is available.");
+}
 
-    NSMenuItem *positionItem = [[[NSMenuItem alloc] initWithTitle:@"Position" action:NULL keyEquivalent:@""] autorelease];
-    NSMenu *positionMenu = [[[NSMenu alloc] initWithTitle:@"Position"] autorelease];
+- (void)_createAppIcon
+{
+    NSWindow *iconWindow = [NSApp iconWindow];
+    if (!iconWindow) return;
+    NSRect bounds = [[iconWindow contentView] bounds];
+    if (bounds.size.width < 1.0) bounds = NSMakeRect(0.0, 0.0, 64.0, 64.0);
+    _iconView = [[WMAppIconView alloc] initWithFrame:bounds];
+    [iconWindow setContentView:_iconView];
+}
+
+static NSMenuItem *WMItem(NSString *title, SEL action, NSString *key, id target)
+{
+    NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:(key ? key : @"")] autorelease];
+    [item setTarget:target];
+    return item;
+}
+
+- (void)_installMenu
+{
+    NSMenu *menu = [[[NSMenu alloc] initWithTitle:@"WMDiscord"] autorelease];
+    [menu addItem:WMItem(@"Show Panel", @selector(togglePanel:), @"p", self)];
+
+    NSMenu *overlayMenu = [[[NSMenu alloc] initWithTitle:@"Game Overlay"] autorelease];
+    NSArray *modes = [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:@"Automatic (over games)", @"auto", nil],
+        [NSArray arrayWithObjects:@"Always on Screen", @"always", nil],
+        [NSArray arrayWithObjects:@"Off", @"never", nil], nil];
+    for (NSArray *mode in modes) {
+        NSMenuItem *item = WMItem([mode objectAtIndex:0], @selector(setOverlayModeFromMenu:), nil, self);
+        [item setRepresentedObject:[mode objectAtIndex:1]];
+        [overlayMenu addItem:item];
+    }
+    [overlayMenu addItem:[NSMenuItem separatorItem]];
+    [overlayMenu addItem:WMItem(@"Show Only Speakers", @selector(toggleOnlySpeaking:), nil, self)];
+    [overlayMenu addItem:WMItem(@"Hide For Now (Ctrl+Alt+I)", @selector(toggleOverlayNow:), nil, self)];
+    NSMenu *cornerMenu = [[[NSMenu alloc] initWithTitle:@"Position"] autorelease];
     NSArray *corners = [NSArray arrayWithObjects:
-        [NSArray arrayWithObjects:@"Top Left", @"top-left", nil],
-        [NSArray arrayWithObjects:@"Top Right", @"top-right", nil],
+        [NSArray arrayWithObjects:@"Top Left", @"top-left", nil], [NSArray arrayWithObjects:@"Top Right", @"top-right", nil],
         [NSArray arrayWithObjects:@"Bottom Left", @"bottom-left", nil],
         [NSArray arrayWithObjects:@"Bottom Right", @"bottom-right", nil], nil];
     for (NSArray *corner in corners) {
-        NSMenuItem *item = [[[NSMenuItem alloc] initWithTitle:[corner objectAtIndex:0]
-            action:@selector(setOverlayCorner:) keyEquivalent:@""] autorelease];
-        [item setTarget:self];
+        NSMenuItem *item = WMItem([corner objectAtIndex:0], @selector(setOverlayCornerFromMenu:), nil, self);
         [item setRepresentedObject:[corner objectAtIndex:1]];
-        [positionMenu addItem:item];
+        [cornerMenu addItem:item];
     }
-    [positionItem setSubmenu:positionMenu];
-    [appMenu addItem:positionItem];
-    [appMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *cornerItem = WMItem(@"Position", NULL, nil, nil);
+    [cornerItem setSubmenu:cornerMenu];
+    [overlayMenu addItem:cornerItem];
+    NSMenuItem *overlayItem = WMItem(@"Game Overlay", NULL, nil, nil);
+    [overlayItem setSubmenu:overlayMenu];
+    [menu addItem:overlayItem];
 
-    NSMenuItem *quit = [[[NSMenuItem alloc] initWithTitle:@"Quit WMDiscord"
-        action:@selector(terminate:) keyEquivalent:@"q"] autorelease];
-    [appMenu addItem:quit];
-    [rootItem setSubmenu:appMenu];
-    [mainMenu addItem:rootItem];
-    [NSApp setMainMenu:mainMenu];
+    NSMenu *panelMenu = [[[NSMenu alloc] initWithTitle:@"Panel"] autorelease];
+    [panelMenu addItem:WMItem(@"Float Above Windows", @selector(togglePanelFloating:), nil, self)];
+    [panelMenu addItem:WMItem(@"Click-Through (Ctrl+Alt+O)", @selector(toggleClickThrough:), nil, self)];
+    NSMenuItem *panelItem = WMItem(@"Panel", NULL, nil, nil);
+    [panelItem setSubmenu:panelMenu];
+    [menu addItem:panelItem];
+
+    NSMenu *discordMenu = [[[NSMenu alloc] initWithTitle:@"Discord"] autorelease];
+    [discordMenu addItem:WMItem(@"Reconnect", @selector(reconnectDiscord:), @"r", self)];
+    [discordMenu addItem:WMItem(@"Sign Out", @selector(signOutDiscord:), nil, self)];
+    NSMenuItem *discordItem = WMItem(@"Discord", NULL, nil, nil);
+    [discordItem setSubmenu:discordMenu];
+    [menu addItem:discordItem];
+
+    [menu addItem:WMItem(@"Hide", @selector(hide:), @"h", NSApp)];
+    [menu addItem:WMItem(@"Quit", @selector(terminate:), @"q", NSApp)];
+    [NSApp setMainMenu:menu];
 }
 
-- (void)_applyX11Hints
+- (BOOL)validateMenuItem:(NSMenuItem *)item
 {
-    WMApplyX11OverlayHints(_panel, @"WMDiscord");
-    (void)WMSetX11ClickThrough(@"WMDiscord", _clickThrough);
-    /* Reassert mapping after EWMH hints; some WMs remap utility windows when
-       their type/state properties change. */
-    if ([_panel isVisible]) [_panel orderFrontRegardless];
+    SEL action = [item action];
+    if (action == @selector(togglePanel:)) {
+        [item setTitle:[_panel isVisible] ? @"Hide Panel" : @"Show Panel"];
+    } else if (action == @selector(setOverlayModeFromMenu:)) {
+        [item setState:[[item representedObject] isEqual:_overlayMode] ? NSOnState : NSOffState];
+    } else if (action == @selector(setOverlayCornerFromMenu:)) {
+        [item setState:[[item representedObject] isEqual:_overlayCorner] ? NSOnState : NSOffState];
+    } else if (action == @selector(toggleOnlySpeaking:)) {
+        [item setState:_onlySpeaking ? NSOnState : NSOffState];
+    } else if (action == @selector(togglePanelFloating:)) {
+        [item setState:_panelFloating ? NSOnState : NSOffState];
+    } else if (action == @selector(toggleClickThrough:)) {
+        [item setState:_clickThrough ? NSOnState : NSOffState];
+        return WMX11HasShapeExtension();
+    } else if (action == @selector(toggleOverlayNow:)) {
+        [item setTitle:_overlayToggledOff ? @"Show Again (Ctrl+Alt+I)" : @"Hide For Now (Ctrl+Alt+I)"];
+    } else if (action == @selector(reconnectDiscord:) || action == @selector(signOutDiscord:)) {
+        return _rpcClient != nil;
+    }
+    return YES;
 }
 
-- (void)_refreshOverlay
+- (void)_startWatcher
 {
-    [_overlayView setStatus:[_voiceModel status] channel:[_voiceModel channelName]];
-    [_overlayView setParticipants:[_voiceModel participantSnapshots]
-        selfMuted:[_voiceModel isSelfMuted] selfDeafened:[_voiceModel isSelfDeafened]];
-    BOOL hasVoiceChannel = [[_voiceModel channelName] length] > 0;
-    if (_demoMode || _alwaysVisible || hasVoiceChannel) {
-        [_panel orderFrontRegardless];
-        if (![_panel isVisible]) [_panel makeKeyAndOrderFront:nil];
-        NSLog(@"[WMDiscord] Overlay visible (demo=%d, channel=%d, participants=%lu).",
-            _demoMode, hasVoiceChannel, (unsigned long)[[_voiceModel participantSnapshots] count]);
-    } else {
-        [_panel orderOut:nil];
-        NSLog(@"[WMDiscord] Overlay hidden until a voice channel is selected.");
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSArray *hotkeys = [NSArray arrayWithObjects:
+        [NSArray arrayWithObjects:@"toggle-overlay", [defaults stringForKey:kHotkeyOverlay] ?: @"", nil],
+        [NSArray arrayWithObjects:@"toggle-clickthrough", [defaults stringForKey:kHotkeyClickThrough] ?: @"", nil],
+        [NSArray arrayWithObjects:@"toggle-panel", [defaults stringForKey:kHotkeyPanel] ?: @"", nil], nil];
+    NSArray *games = [defaults arrayForKey:kGameClasses];
+    NSArray *ignore = [defaults arrayForKey:kIgnoreClasses];
+    _watcher = [[WMX11Watcher alloc] initWithDelegate:self hotkeys:hotkeys
+        gamePatterns:games ignorePatterns:ignore fullscreenIsGame:[defaults boolForKey:kFullscreenIsGame]];
+    Window own[2] = {WMX11WindowForNSWindow(_panel), WMX11WindowForNSWindow(_overlay)};
+    [_watcher setOwnWindows:own count:2];
+    if (![_watcher start]) NSLog(@"[WMDiscord] Could not start the X11 watcher thread.");
+}
+
+- (void)_startDiscord
+{
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *auth = WMOption(@"auth") ?: WMEnv("WMDISCORD_AUTH") ?: [defaults stringForKey:kAuth];
+    NSString *clientID = WMEnv("WMDISCORD_CLIENT_ID");
+    /* Compatibility: a client ID in the environment without an explicit mode
+       means the 0.3 setup (your own application). */
+    if (!WMOption(@"auth") && !WMEnv("WMDISCORD_AUTH") && clientID && ![clientID isEqualToString:WM_STREAMKIT_CLIENT_ID])
+        auth = @"app";
+    NSString *transport = WMOption(@"transport") ?: WMEnv("WMDISCORD_TRANSPORT") ?: [defaults stringForKey:kTransport];
+    WMRPCTransportKind kind = [transport isEqualToString:@"ipc"] ? WMRPCTransportIPC :
+        ([transport isEqualToString:@"ws"] || [transport isEqualToString:@"websocket"] ? WMRPCTransportWebSocket : WMRPCTransportAuto);
+    BOOL appMode = [auth isEqualToString:@"app"];
+    NSLog(@"[WMDiscord] Discord sign-in: %@ mode, transport %@.", appMode ? @"own application" : @"StreamKit", transport);
+    _rpcClient = [[WMRPCClient alloc] initWithAuthMode:(appMode ? WMRPCAuthApp : WMRPCAuthStreamKit)
+        transport:kind applicationID:clientID clientSecret:WMEnv("WMDISCORD_CLIENT_SECRET")
+        redirectURI:WMEnv("WMDISCORD_REDIRECT_URI") delegate:self];
+    if ([WMCommandLineOptions objectForKey:@"sign-out"]) [_rpcClient forgetAuthorization];
+    [_voiceModel setStatus:@"Looking for Discord"];
+    [_rpcClient start];
+}
+
+- (void)_startDemo
+{
+    [_voiceModel setStatus:@"Demo mode — simulated voice data"];
+    [_voiceModel setSelfUserID:@"demo-01"];
+    NSArray *names = [NSArray arrayWithObjects:@"Sky", @"月の騎士", @"Александр", @"Mika 🎮",
+        @"꧁ঔৣ☬RĪØT☬ঔৣ꧂", @"ليلى", @"별빛", @"BuildBot", nil];
+    NSMutableArray *states = [NSMutableArray array];
+    for (NSUInteger i = 0; i < [names count]; i++) {
+        NSString *uid = [NSString stringWithFormat:@"demo-%02lu", (unsigned long)(i + 1)];
+        NSDictionary *user = [NSDictionary dictionaryWithObjectsAndKeys:uid, @"id",
+            [names objectAtIndex:i], @"username", [NSNumber numberWithBool:(i == 7)], @"bot", nil];
+        NSDictionary *voice = [NSDictionary dictionaryWithObjectsAndKeys:
+            [NSNumber numberWithBool:(i == 3)], @"self_mute", [NSNumber numberWithBool:(i == 6)], @"self_deaf", nil];
+        [states addObject:[NSDictionary dictionaryWithObjectsAndKeys:user, @"user", voice, @"voice_state", nil]];
     }
+    [_voiceModel applyChannelSnapshot:[NSDictionary dictionaryWithObjectsAndKeys:
+        @"demo-channel", @"id", @"Test server / General", @"name", states, @"voice_states", nil]];
+    _connected = YES;
+    _demoTimer = [[NSTimer scheduledTimerWithTimeInterval:1.25 target:self
+        selector:@selector(_tickDemo:) userInfo:nil repeats:YES] retain];
+    [self _tickDemo:nil];
 }
 
 - (void)_tickDemo:(NSTimer *)timer
 {
     (void)timer;
     NSArray *people = [_voiceModel participantSnapshots];
-    if ([people count] < 2) return;
-    NSString *previous = [[people objectAtIndex:_demoSpeakingIndex % [people count]] objectForKey:@"id"];
-    [_voiceModel applyEvent:@"SPEAKING_STOP" data:[NSDictionary dictionaryWithObject:previous forKey:@"user_id"]];
-    _demoSpeakingIndex = (_demoSpeakingIndex + 1) % [people count];
-    NSString *next = [[people objectAtIndex:_demoSpeakingIndex] objectForKey:@"id"];
-    [_voiceModel applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:next forKey:@"user_id"]];
-    [self _refreshOverlay];
+    for (NSDictionary *person in people)
+        [_voiceModel applyEvent:@"SPEAKING_STOP" data:[NSDictionary dictionaryWithObject:[person objectForKey:@"id"] forKey:@"user_id"]];
+    if ([people count]) {
+        /* One or two people talking at a time, like a real call. */
+        NSUInteger a = (_demoTick * 3) % [people count], b = (_demoTick * 5 + 1) % [people count];
+        [_voiceModel applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:[[people objectAtIndex:a] objectForKey:@"id"] forKey:@"user_id"]];
+        if (_demoTick % 2) [_voiceModel applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:[[people objectAtIndex:b] objectForKey:@"id"] forKey:@"user_id"]];
+    }
+    _demoTick++;
+    [self _refresh];
+}
+
+/* ---- State -> UI ---- */
+
+- (void)_setPanelVisible:(BOOL)visible
+{
+    if (visible) {
+        [_panel orderFrontRegardless];
+        [self performSelector:@selector(_applyPanelFloating) withObject:nil afterDelay:0.3];
+        if (_clickThrough) WMX11SetInputPassThrough(_panel, YES);
+    } else {
+        [_panel orderOut:nil];
+    }
+}
+
+- (void)_applyPanelFloating
+{
+    [_panel setLevel:_panelFloating ? NSFloatingWindowLevel : NSNormalWindowLevel];
+    if ([_panel isVisible]) WMX11SetPanelState(_panel, _panelFloating, _panelFloating);
+}
+
+- (void)_refresh
+{
+    NSArray *people = [_voiceModel participantSnapshots];
+    BOOL inVoice = [_voiceModel isInVoice];
+    [_panelView setStatus:[_voiceModel status] channel:[_voiceModel channelName]];
+    [_panelView setParticipants:people selfMuted:[_voiceModel isSelfMuted] selfDeafened:[_voiceModel isSelfDeafened]];
+    NSString *verdict = [_foreground objectForKey:WMForegroundVerdictKey];
+    BOOL ownFocus = [[_foreground objectForKey:WMForegroundClassKey] hasPrefix:@"WMDiscord/"];
+    NSString *hint = @"";
+    if ([[_foreground objectForKey:WMForegroundIsGameKey] boolValue]) hint = @"game detected";
+    else if ([verdict isEqualToString:@"ignored"] && !ownFocus) hint = @"not a game (ignored)";
+    [_panelView setFooterHint:hint];
+    if (_hideUntilVoice) {
+        if (inVoice && ![_panel isVisible]) [self _setPanelVisible:YES];
+        else if (!inVoice && [_panel isVisible]) [self _setPanelVisible:NO];
+    }
+    [self _updateOverlay];
+    WMIconState state = _needsAttention ? WMIconStateAttention :
+        (inVoice ? WMIconStateInVoice : (_connected ? WMIconStateConnected : WMIconStateOffline));
+    [_iconView setState:state count:[_voiceModel participantCount] speaking:([_voiceModel speakingCount] > 0)
+        selfMuted:[_voiceModel isSelfMuted] selfDeafened:[_voiceModel isSelfDeafened] overlayActive:_overlayShown];
+}
+
+- (void)_updateOverlay
+{
+    if (!_overlayReady) return;
+    BOOL gameFocused = [[_foreground objectForKey:WMForegroundIsGameKey] boolValue];
+    BOOL wanted = [_voiceModel isInVoice] && !_overlayToggledOff &&
+        ([_overlayMode isEqualToString:@"always"] || ([_overlayMode isEqualToString:@"auto"] && gameFocused));
+    BOOL changed = [_overlayView setParticipants:[_voiceModel participantSnapshots] onlySpeaking:_onlySpeaking
+        maxRows:_overlayMaxRows selfMuted:[_voiceModel isSelfMuted] selfDeafened:[_voiceModel isSelfDeafened]];
+    if (wanted && ![_overlayView hasContent]) wanted = NO; /* only-speakers and nobody talking */
+
+    if (!wanted) {
+        if (_overlayShown) {
+            [_watcher setKeepOnTopWindow:None];
+            [_overlay orderOut:nil];
+            _overlayShown = NO;
+        }
+        return;
+    }
+
+    /* Monitor of the focused window, in X coordinates (top-left origin). */
+    NSArray *monitor = [_foreground objectForKey:WMForegroundMonitorKey];
+    NSRect screen = [[NSScreen mainScreen] frame];
+    CGFloat mx = 0.0, my = 0.0, mw = screen.size.width, mh = screen.size.height;
+    if ([monitor count] == 4 && [[monitor objectAtIndex:2] doubleValue] > 0.0) {
+        mx = [[monitor objectAtIndex:0] doubleValue]; my = [[monitor objectAtIndex:1] doubleValue];
+        mw = [[monitor objectAtIndex:2] doubleValue]; mh = [[monitor objectAtIndex:3] doubleValue];
+    }
+    BOOL right = [_overlayCorner hasSuffix:@"right"], bottom = [_overlayCorner hasPrefix:@"bottom"];
+    [_overlayView setAlignRight:right];
+    NSSize size = [_overlayView preferredSize];
+    CGFloat margin = 18.0;
+    CGFloat xLeft = right ? mx + mw - size.width - margin : mx + margin;
+    CGFloat xTop = bottom ? my + mh - size.height - margin - 40.0 : my + margin + 40.0;
+    NSRect frame = NSMakeRect(xLeft, screen.size.height - xTop - size.height, size.width, size.height);
+    BOOL moved = !NSEqualRects(frame, [_overlay frame]);
+    if (moved) [_overlay setFrame:frame display:NO];
+    if (moved || changed || !_overlayShown) {
+        WMX11ShapePart parts[128];
+        int count = [_overlayView shapeParts:parts max:128];
+        WMX11SetBoundingShape(_overlay, parts, count);
+        WMX11SetInputPassThrough(_overlay, YES);
+        [_overlayView setNeedsDisplay:YES];
+    }
+    if (!_overlayShown) {
+        [_overlay orderFrontRegardless];
+        _overlayShown = YES;
+        [_watcher setKeepOnTopWindow:WMX11WindowForNSWindow(_overlay)];
+        NSLog(@"[WMDiscord] Game overlay shown (%@, %@).", _overlayMode,
+            [_foreground objectForKey:WMForegroundClassKey] ?: @"no window");
+    }
+}
+
+/* ---- Actions ---- */
+
+- (void)togglePanel:(id)sender
+{
+    (void)sender;
+    BOOL visible = ![_panel isVisible];
+    [self _setPanelVisible:visible];
+    [[NSUserDefaults standardUserDefaults] setBool:visible forKey:kPanelVisible];
+}
+
+- (BOOL)windowShouldClose:(id)window
+{
+    /* Closing the panel only hides it; the overlay keeps working. Quit from the menu. */
+    if (window == _panel) {
+        [self _setPanelVisible:NO];
+        [[NSUserDefaults standardUserDefaults] setBool:NO forKey:kPanelVisible];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)toggleOverlayNow:(id)sender
+{
+    (void)sender;
+    _overlayToggledOff = !_overlayToggledOff;
+    NSLog(@"[WMDiscord] Game overlay %@.", _overlayToggledOff ? @"hidden until toggled again" : @"enabled again");
+    [self _refresh];
 }
 
 - (void)toggleClickThrough:(id)sender
 {
     (void)sender;
-    _clickThrough = !_clickThrough;
-    if (!WMSetX11ClickThrough(@"WMDiscord", _clickThrough)) {
-        NSLog(@"[WMDiscord] X11 ShapeInput click-through could not be applied.");
-        _clickThrough = !_clickThrough;
+    BOOL next = !_clickThrough;
+    if (!WMX11SetInputPassThrough(_panel, next)) {
+        NSLog(@"[WMDiscord] Click-through needs the X Shape extension 1.1, which this X server lacks.");
         return;
     }
-    [[NSUserDefaults standardUserDefaults] setBool:_clickThrough forKey:@"WMDiscordClickThrough"];
-    [_overlayView setClickThrough:_clickThrough];
-    NSLog(@"[WMDiscord] Click-through %@. Hotkey: Ctrl+Alt+O.", _clickThrough ? @"enabled" : @"disabled");
+    _clickThrough = next;
+    [[NSUserDefaults standardUserDefaults] setBool:_clickThrough forKey:kClickThrough];
+    [_panelView setClickThrough:_clickThrough];
+    NSLog(@"[WMDiscord] Panel click-through %@.", _clickThrough ? @"on" : @"off");
 }
 
-- (void)toggleClickThroughFromHotkey { [self toggleClickThrough:nil]; }
-
-- (void)setOverlayCorner:(id)sender
+- (void)toggleOnlySpeaking:(id)sender
 {
-    NSString *corner = [sender respondsToSelector:@selector(representedObject)] ? [sender representedObject] : nil;
+    (void)sender;
+    _onlySpeaking = !_onlySpeaking;
+    [[NSUserDefaults standardUserDefaults] setBool:_onlySpeaking forKey:kOnlySpeaking];
+    [self _refresh];
+}
+
+- (void)togglePanelFloating:(id)sender
+{
+    (void)sender;
+    _panelFloating = !_panelFloating;
+    [[NSUserDefaults standardUserDefaults] setBool:_panelFloating forKey:kPanelFloating];
+    [self _applyPanelFloating];
+}
+
+- (void)setOverlayModeFromMenu:(id)sender
+{
+    NSString *mode = [sender representedObject];
+    if (![mode isKindOfClass:[NSString class]]) return;
+    [_overlayMode release]; _overlayMode = [mode copy];
+    _overlayToggledOff = NO;
+    [[NSUserDefaults standardUserDefaults] setObject:mode forKey:kOverlayMode];
+    [self _refresh];
+}
+
+- (void)setOverlayCornerFromMenu:(id)sender
+{
+    NSString *corner = [sender representedObject];
     if (![corner isKindOfClass:[NSString class]]) return;
-    NSRect visible = [[NSScreen mainScreen] visibleFrame];
-    NSRect panelFrame = [_panel frame];
-    CGFloat margin = 22.0, x = NSMinX(visible) + margin, y = NSMinY(visible) + margin;
-    if ([corner hasPrefix:@"top-"]) y = NSMaxY(visible) - panelFrame.size.height - margin;
-    if ([corner hasSuffix:@"right"]) x = NSMaxX(visible) - panelFrame.size.width - margin;
-    [_panel setFrameOrigin:NSMakePoint(x, y)];
-    [self _saveOverlayOrigin:NSMakePoint(x, y)];
+    [_overlayCorner release]; _overlayCorner = [corner copy];
+    [[NSUserDefaults standardUserDefaults] setObject:corner forKey:kOverlayCorner];
+    [self _refresh];
 }
 
-- (void)_saveOverlayOrigin:(NSPoint)origin
+- (void)reconnectDiscord:(id)sender
 {
-    [[NSUserDefaults standardUserDefaults] setObject:[NSArray arrayWithObjects:
-        [NSNumber numberWithDouble:origin.x], [NSNumber numberWithDouble:origin.y], nil]
-        forKey:@"WMDiscordOverlayOrigin"];
+    (void)sender;
+    _needsAttention = NO;
+    [_rpcClient reconnect];
 }
 
-- (void)overlayViewDidMoveToOrigin:(NSPoint)origin { [self _saveOverlayOrigin:origin]; }
+- (void)signOutDiscord:(id)sender
+{
+    (void)sender;
+    [_voiceModel reset];
+    [_rpcClient forgetAuthorization];
+    [self _refresh];
+}
+
+- (void)_checkControl:(NSTimer *)timer
+{
+    (void)timer;
+    if (gToggleOverlay) { gToggleOverlay = 0; [self toggleOverlayNow:nil]; }
+    if (gTogglePanel) { gTogglePanel = 0; [self togglePanel:nil]; }
+    if (gReconnect) { gReconnect = 0; [self reconnectDiscord:nil]; }
+    if (gQuit) { gQuit = 0; [NSApp terminate:nil]; }
+}
+
+/* ---- Delegates ---- */
+
+- (void)x11WatcherHotkey:(NSString *)name
+{
+    if ([name isEqualToString:@"toggle-overlay"]) [self toggleOverlayNow:nil];
+    else if ([name isEqualToString:@"toggle-clickthrough"]) [self toggleClickThrough:nil];
+    else if ([name isEqualToString:@"toggle-panel"]) [self togglePanel:nil];
+}
+
+- (void)x11WatcherForegroundChanged:(NSDictionary *)info
+{
+    BOOL wasGame = [[_foreground objectForKey:WMForegroundIsGameKey] boolValue];
+    [_foreground release];
+    _foreground = [info retain];
+    BOOL isGame = [[info objectForKey:WMForegroundIsGameKey] boolValue];
+    if (isGame != wasGame)
+        NSLog(@"[WMDiscord] Focused window %@: %@.", [info objectForKey:WMForegroundClassKey],
+            isGame ? [NSString stringWithFormat:@"game (%@)", [info objectForKey:WMForegroundVerdictKey]] : @"not a game");
+    [self _refresh];
+}
 
 - (void)avatarCacheDidLoadAvatarForKey:(NSString *)key
 {
     (void)key;
+    [_panelView setNeedsDisplay:YES];
     [_overlayView setNeedsDisplay:YES];
 }
 
 - (void)rpcClientDidChangeStatus:(NSString *)status
 {
+    _needsAttention = [status hasPrefix:@"Approve"] || [status hasPrefix:@"Discord declined"] ||
+        [status hasPrefix:@"App mode"] || [status hasPrefix:@"Your app"];
+    _connected = [status hasPrefix:@"Connected"];
     [_voiceModel setStatus:status];
-    [self _refreshOverlay];
+    [self _refresh];
 }
 
-- (void)rpcClientDidConnect
+- (void)rpcClientDidAuthenticateUser:(NSDictionary *)user
 {
-    [_voiceModel setStatus:@"Discord RPC authenticated"];
-    [self _refreshOverlay];
+    _needsAttention = NO;
+    _connected = YES;
+    [_voiceModel setSelfUserID:[user objectForKey:@"id"]];
+    id name = [user objectForKey:@"global_name"];
+    if (![name isKindOfClass:[NSString class]]) name = [user objectForKey:@"username"];
+    NSLog(@"[WMDiscord] Signed in to Discord as %@.", [name isKindOfClass:[NSString class]] ? name : @"(unknown)");
 }
 
 - (void)rpcClientDidDisconnectWithReason:(NSString *)reason
 {
+    _connected = NO;
     [_voiceModel reset];
     [_voiceModel setStatus:reason];
-    [self _refreshOverlay];
+    [self _refresh];
 }
 
 - (void)rpcClientDeliverEvent:(NSDictionary *)envelope
@@ -292,38 +618,40 @@ static void WMConfigureUnicodeFontFallback(void)
     NSDictionary *data = [envelope objectForKey:@"data"];
     if ([event isEqualToString:@"VOICE_CHANNEL_DATA"]) {
         id channel = [data objectForKey:@"channel"];
-        if (channel == (id)[NSNull null]) [_voiceModel applyChannelSnapshot:nil];
-        else [_voiceModel applyChannelSnapshot:channel];
+        [_voiceModel applyChannelSnapshot:[channel isKindOfClass:[NSDictionary class]] ? channel : nil];
     } else {
         [_voiceModel applyEvent:event data:data];
     }
-    [self _refreshOverlay];
+    [self _refresh];
+}
+
+/* ---- Shutdown ---- */
+
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender
+{
+    (void)sender;
+    return NO;
 }
 
 - (void)applicationWillTerminate:(NSNotification *)notification
 {
     (void)notification;
     [_demoTimer invalidate];
-    [_x11Timer invalidate];
-    WMStopX11HotkeyMonitor();
+    [_controlTimer invalidate];
+    [_watcher stop];
     [_rpcClient stop];
     [_avatarCache stop];
-}
-
-- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(id)sender
-{
-    (void)sender;
-    return YES;
+    [[NSUserDefaults standardUserDefaults] synchronize];
+    if (WMPIDFilePath) unlink([WMPIDFilePath fileSystemRepresentation]);
 }
 
 - (void)dealloc
 {
-    [_demoTimer invalidate]; [_demoTimer release];
-    [_x11Timer invalidate]; [_x11Timer release];
-    WMStopX11HotkeyMonitor();
-    [_rpcClient stop]; [_rpcClient release];
-    [_avatarCache stop]; [_avatarCache release];
-    [_panel release]; [_overlayView release]; [_voiceModel release];
+    [_demoTimer release]; [_controlTimer release];
+    [_watcher release]; [_rpcClient release]; [_avatarCache release];
+    [_panel release]; [_panelView release]; [_overlay release]; [_overlayView release];
+    [_iconView release]; [_voiceModel release]; [_foreground release];
+    [_overlayMode release]; [_overlayCorner release];
     [super dealloc];
 }
 @end

@@ -97,6 +97,8 @@ static void *WMAvatarWorkerEntry(void *context)
         _images = [[NSMutableDictionary alloc] init];
         _jobs = [[NSMutableArray alloc] init];
         _pendingKeys = [[NSMutableSet alloc] init];
+        _failedUntil = [[NSMutableDictionary alloc] init];
+        _failedKeys = [[NSMutableSet alloc] init];
         _cacheDirectory = [[NSHomeDirectory() stringByAppendingPathComponent:@".cache/wmdiscord/avatars"] copy];
         (void)[[NSFileManager defaultManager] createDirectoryAtPath:_cacheDirectory
             withIntermediateDirectories:YES attributes:nil error:NULL];
@@ -111,6 +113,7 @@ static void *WMAvatarWorkerEntry(void *context)
 {
     [self stop];
     [_images release]; [_jobs release]; [_pendingKeys release]; [_cacheDirectory release];
+    [_failedUntil release]; [_failedKeys release];
     pthread_cond_destroy(&_condition);
     pthread_mutex_destroy(&_mutex);
     [super dealloc];
@@ -119,8 +122,8 @@ static void *WMAvatarWorkerEntry(void *context)
 - (NSString *)_pathForKey:(NSString *)key userID:(NSString *)userID avatarHash:(NSString *)hash
 {
     (void)key;
-    NSString *extension = [hash hasPrefix:@"a_"] ? @"gif" : @"png";
-    NSString *filename = [NSString stringWithFormat:@"%@-%@.%@", userID, hash, extension];
+    /* Animated avatars are fetched as PNG too: only the first frame is drawn. */
+    NSString *filename = [NSString stringWithFormat:@"%@-%@.png", userID, hash];
     return [_cacheDirectory stringByAppendingPathComponent:filename];
 }
 
@@ -130,14 +133,28 @@ static void *WMAvatarWorkerEntry(void *context)
     NSString *key = [NSString stringWithFormat:@"%@|%@", userID, avatarHash];
     NSImage *cached = [_images objectForKey:key];
     if (cached) return cached;
+    NSDate *retryAfter = [_failedUntil objectForKey:key];
+    if (retryAfter && [retryAfter timeIntervalSinceNow] > 0) return nil;
 
     NSString *path = [self _pathForKey:key userID:userID avatarHash:avatarHash];
     if ([[NSFileManager defaultManager] fileExistsAtPath:path]) {
         NSImage *image = [[[NSImage alloc] initWithContentsOfFile:path] autorelease];
-        if (image) { [_images setObject:image forKey:key]; return image; }
+        if (image) {
+            if ([_images count] > 256) [_images removeAllObjects];
+            [_images setObject:image forKey:key];
+            return image;
+        }
+        /* Corrupt cache file: drop it and download again. */
+        [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
     }
 
     pthread_mutex_lock(&_mutex);
+    /* Failed downloads are retried after 5 minutes, not on every redraw. */
+    for (NSString *failed in _failedKeys)
+        [_failedUntil setObject:[NSDate dateWithTimeIntervalSinceNow:300.0] forKey:failed];
+    [_failedKeys removeAllObjects];
+    retryAfter = [_failedUntil objectForKey:key];
+    if (retryAfter && [retryAfter timeIntervalSinceNow] > 0) { pthread_mutex_unlock(&_mutex); return nil; }
     if (!_stopping && ![_pendingKeys containsObject:key]) {
         NSDictionary *job = [NSDictionary dictionaryWithObjectsAndKeys:
             userID, @"user_id", avatarHash, @"avatar", key, @"key", path, @"path", nil];
@@ -170,14 +187,13 @@ static void *WMAvatarWorkerEntry(void *context)
         NSString *hash = [job objectForKey:@"avatar"];
         NSString *key = [job objectForKey:@"key"];
         NSString *path = [job objectForKey:@"path"];
-        NSString *extension = [hash hasPrefix:@"a_"] ? @"gif" : @"png";
         NSString *url = nil;
         if ([hash hasPrefix:@"default_"]) {
             NSString *index = [hash substringFromIndex:8];
             url = [NSString stringWithFormat:@"https://cdn.discordapp.com/embed/avatars/%@.png?size=64", index];
         } else {
             url = [NSString stringWithFormat:
-                @"https://cdn.discordapp.com/avatars/%@/%@.%@?size=64", userID, hash, extension];
+                @"https://cdn.discordapp.com/avatars/%@/%@.png?size=64", userID, hash];
         }
 
         CURL *curl = curl_easy_init();
@@ -189,7 +205,8 @@ static void *WMAvatarWorkerEntry(void *context)
             curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
             curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 8L);
             curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
-            curl_easy_setopt(curl, CURLOPT_USERAGENT, "WMDiscord/0.3.2 (GNUstep; X11)");
+            curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+            curl_easy_setopt(curl, CURLOPT_USERAGENT, "WMDiscord/0.4.0 (GNUstep; X11)");
             curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WMAvatarWriteCallback);
             curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buffer);
             CURLcode result = curl_easy_perform(curl);
@@ -205,6 +222,7 @@ static void *WMAvatarWorkerEntry(void *context)
         free(buffer.bytes);
         pthread_mutex_lock(&_mutex);
         [_pendingKeys removeObject:key];
+        if (!success) [_failedKeys addObject:key];
         pthread_mutex_unlock(&_mutex);
         if (success && ![self isStopping])
             [self performSelectorOnMainThread:@selector(_avatarFinished:) withObject:key waitUntilDone:NO];

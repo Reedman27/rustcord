@@ -3,8 +3,11 @@
 Type=Application
 Name=WMDiscord
 GenericName=Discord Voice Overlay
-Comment=Native GNUstep voice-channel overlay for Window Maker
-Exec=WMDiscord
+Comment=Discord voice overlay for Window Maker and X11 games
+Exec=wmdiscord
+Icon=audio-headset
 Terminal=false
 Categories=Network;InstantMessaging;
+Keywords=discord;voice;overlay;windowmaker;
 StartupNotify=false
+StartupWMClass=WMDiscord

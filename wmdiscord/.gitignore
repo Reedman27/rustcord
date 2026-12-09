@@ -1,0 +1,5 @@
+obj/
+*.app/
+*.d
+Tests/e2e/fakegame
+Tests/e2e/xprobe

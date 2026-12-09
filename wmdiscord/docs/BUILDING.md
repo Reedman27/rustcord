@@ -1,62 +1,68 @@
-# Building WMDiscord
-
-WMDiscord uses GNUstep AppKit for its Objective-C interface, POSIX APIs for sockets and threads, Xlib for X11 integration, and libcurl for HTTPS requests.
+# Building
 
 ## Dependencies
 
-You need:
+- GCC with Objective-C (`gcc-objc`), or clang with a GNUstep runtime
+- GNUstep Make, Base, GUI and Back (the X11 backend)
+- libX11, libXext (Shape), libXrandr (1.5 or newer, for monitors)
+- libcurl
+- Fontconfig and Noto fonts, recommended so that non-Latin names render
 
-- GCC with Objective-C support
-- GNU Make
-- GNUstep Make
-- GNUstep Base
-- GNUstep GUI
-- A GNUstep X11 backend
-- X11 development headers and libraries (`libX11`, `libXext`)
-- libcurl development headers
-- Fontconfig (recommended for Unicode fallback)
-
-On Arch Linux / EndeavourOS, the repository dependencies commonly include:
+**Arch / EndeavourOS**
 
 ```sh
-yay -S --needed base-devel gcc-objc gnustep-make gnustep-base \
-  pkgconf curl libx11 libxext fontconfig
+sudo pacman -S --needed base-devel gcc-objc libx11 libxext libxrandr curl fontconfig noto-fonts noto-fonts-cjk
+yay -S --needed gnustep-make gnustep-base gnustep-gui gnustep-back
 ```
 
-GNUstep GUI and its backend may be separate AUR packages (`gnustep-gui` and `gnustep-back`). Package metadata can change; use the distribution's current package instructions. Do not replace an installed JPEG implementation solely to satisfy a stale third-party package dependency.
-
-## Compile
-
-From the repository root:
+**Debian / Ubuntu**
 
 ```sh
-export GNUSTEP_MAKEFILES="$(gnustep-config --variable=GNUSTEP_MAKEFILES)"
-make clean
+sudo apt install gnustep-devel gobjc libx11-dev libxext-dev libxrandr-dev libcurl4-openssl-dev fonts-noto-core fonts-noto-cjk
+```
+
+`./scripts/dev-check.sh` tells you what is missing.
+
+## Build and run
+
+```sh
+. "$(gnustep-config --variable=GNUSTEP_MAKEFILES)/GNUstep.sh"   # if your shell doesn't already
 make
-```
-
-The executable is inside the GNUstep application bundle:
-
-```sh
-./WMDiscord.app/WMDiscord
-```
-
-The simulated roster can be launched without a Discord session:
-
-```sh
 ./WMDiscord.app/WMDiscord --demo
 ```
 
-## Tests and diagnostics
+`make clean` removes `obj/` and `WMDiscord.app/`.
+
+## Test
 
 ```sh
-./scripts/dev-check.sh
-./scripts/test.sh
-./scripts/check-fonts.sh
+./scripts/test.sh          # or: make check
 ```
 
-The model test covers participant state transitions. It does not validate the complete AppKit window, the Discord RPC service, or fullscreen-game behavior.
+These are unit tests. They need no X server, Discord or network.
 
-## Build verification status
+The end-to-end test needs `Xvfb`, `wmaker`, `xdotool` and Python 3. It starts its own virtual
+display (`:97`), so it does not touch your session:
 
-The 0.3.1 source compiled and linked on an EndeavourOS system with Window Maker on X11. The reported demo test did not show a visible window. A 0.3.2 follow-up source snapshot was prepared, but its build and GUI behavior were not confirmed end-to-end. The source should be treated as experimental.
+```sh
+Tests/e2e/run.sh                      # prints ok/FAIL for each check
+Tests/e2e/run.sh docs/screenshots     # also saves the README screenshots
+```
+
+## Install
+
+```sh
+./scripts/install.sh               # ~/GNUstep/Applications/WMDiscord.app, ~/.local/bin/wmdiscord, .desktop entry
+./scripts/install.sh --autostart   # also adds it to ~/GNUstep/Library/WindowMaker/autostart
+./scripts/install.sh --uninstall
+```
+
+See [WINDOWMAKER.md](WINDOWMAKER.md) for docking it, menus and key bindings.
+
+## Debugging
+
+- `scripts/inspect-window.sh` prints the X properties, shape and stacking of the panel and
+  overlay windows.
+- WMDiscord logs to stderr. The line `X11 windows: panel 0x…, overlay 0x…` gives you the XIDs
+  for `xprop -id` and `xwininfo -id`.
+- `scripts/check-fonts.sh` shows which fonts cover which scripts.

@@ -35,6 +35,7 @@ fi
 
 pkg-config --exists libcurl || fail "libcurl development files are missing"
 pkg-config --exists x11 || fail "X11 development files are missing"
+pkg-config --exists xrandr || fail "XRandR development files are missing (Arch package: libxrandr)"
 
 # Verify the AppKit headers and Objective-C compiler front end are available.
 OBJC_CC=${OBJC:-gcc}
@@ -57,4 +58,5 @@ printf 'Objective-C compiler: %s\n' "$OBJC_CC"
 printf 'libcurl: %s\n' "$(pkg-config --modversion libcurl)"
 printf 'X11: %s\n' "$(pkg-config --modversion x11)"
 printf 'X Shape extension: available (-lXext)\n'
+printf 'XRandR: %s\n' "$(pkg-config --modversion xrandr)"
 printf '\nDependency check passed. Build with: %s\n' "${MAKE_BIN##*/}"

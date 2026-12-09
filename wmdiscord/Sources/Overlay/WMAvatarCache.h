@@ -18,6 +18,8 @@
     NSMutableDictionary *_images;
     NSMutableArray *_jobs;
     NSMutableSet *_pendingKeys;
+    NSMutableDictionary *_failedUntil; /* key -> NSDate; main thread only */
+    NSMutableSet *_failedKeys;          /* filled by the worker, guarded by _mutex */
     NSString *_cacheDirectory;
     pthread_t _worker;
     pthread_mutex_t _mutex;

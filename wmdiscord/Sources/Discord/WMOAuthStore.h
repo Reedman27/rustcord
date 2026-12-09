@@ -4,9 +4,17 @@
 
 #import <Foundation/Foundation.h>
 
-/* Stores only OAuth tokens, never the Discord application client secret. */
+/* Stores only OAuth tokens (mode 0600 under $XDG_CONFIG_HOME/wmdiscord), never
+   an application client secret.  Each auth profile has its own file:
+   "streamkit" -> token-streamkit.json, "app" -> token.json. */
 @interface WMOAuthStore : NSObject
-+ (NSDictionary *)loadToken;
++ (NSString *)tokenPathForProfile:(NSString *)profile;
++ (NSDictionary *)loadTokenForProfile:(NSString *)profile;
++ (BOOL)saveTokenResponse:(NSDictionary *)response profile:(NSString *)profile error:(NSError **)error;
++ (void)deleteTokenForProfile:(NSString *)profile;
++ (void)deleteAllTokens;
+
+/* Your own Developer Portal application (needs its client secret). */
 + (NSDictionary *)exchangeCode:(NSString *)code
                       clientID:(NSString *)clientID
                   clientSecret:(NSString *)clientSecret
@@ -16,9 +24,10 @@
                       clientID:(NSString *)clientID
                   clientSecret:(NSString *)clientSecret
                          error:(NSError **)error;
-+ (BOOL)saveTokenResponse:(NSDictionary *)response error:(NSError **)error;
-+ (void)deleteToken;
-+ (NSString *)tokenPath;
+
+/* Discord StreamKit's public exchange: POST {"code": ...} as JSON. */
++ (NSDictionary *)exchangeStreamKitCode:(NSString *)code error:(NSError **)error;
++ (NSString *)streamKitTokenURL;
 @end
 
 #endif

@@ -95,7 +95,7 @@ int main(void)
     }
 
     [model applyEvent:@"VOICE_STATE_DELETE" data:[NSDictionary dictionaryWithObject:@"u-alice" forKey:@"user_id"]];
-    Check([[model participantSnapshots] count] == 1, @"voice state delete should remove a member");
+    Check([[model participantSnapshots] count] == 3, @"voice state delete should remove a member (Bob and the two Unicode users remain)");
 
     [model applyEvent:@"VOICE_SETTINGS_UPDATE" data:[NSDictionary dictionaryWithObjectsAndKeys:
         [NSNumber numberWithBool:YES], @"mute", [NSNumber numberWithBool:NO], @"deaf", nil]];
@@ -108,6 +108,50 @@ int main(void)
     [model applyChannelSnapshot:channel];
     [model applyEvent:@"VOICE_CHANNEL_SELECT" data:[NSDictionary dictionaryWithObject:[NSNull null] forKey:@"channel_id"]];
     Check([[model channelName] length] == 0, @"voice channel select with null id should clear the channel");
+
+    /* Regressions fixed in 0.4. */
+    [model applyChannelSnapshot:channel];
+    [model applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:@"u-ghost" forKey:@"user_id"]];
+    Check([[model participantSnapshots] count] == 2, @"speaking events for unknown users must not create ghost rows");
+
+    NSDictionary *nullName = [NSDictionary dictionaryWithObjectsAndKeys:@"c-2", @"id", [NSNull null], @"name",
+        [NSArray arrayWithObject:[NSNull null]], @"voice_states", nil];
+    [model applyChannelSnapshot:nullName];
+    Check([[model channelName] isEqualToString:@"Voice channel"], @"a null channel name must not be stored");
+    Check([[model participantSnapshots] count] == 0, @"null voice states are skipped");
+
+    [model applyChannelSnapshot:channel];
+    [model applyEvent:@"SPEAKING_START" data:[NSDictionary dictionaryWithObject:@"u-bob" forKey:@"user_id"]];
+    [model applyChannelSnapshot:channel];
+    BOOL stillSpeaking = NO;
+    for (NSDictionary *person in [model participantSnapshots])
+        if ([[person objectForKey:@"id"] isEqualToString:@"u-bob"]) stillSpeaking = [[person objectForKey:@"speaking"] boolValue];
+    Check(stillSpeaking, @"refreshing the same channel keeps who is speaking");
+    Check([model speakingCount] == 1, @"speaking count");
+
+    [model setSelfUserID:@"u-alice"];
+    [model applyEvent:@"VOICE_SETTINGS_UPDATE" data:[NSDictionary dictionaryWithObjectsAndKeys:
+        [NSNumber numberWithBool:NO], @"mute", [NSNumber numberWithBool:YES], @"deaf", nil]];
+    BOOL selfMarked = NO;
+    for (NSDictionary *person in [model participantSnapshots])
+        if ([[person objectForKey:@"self"] boolValue])
+            selfMarked = [[person objectForKey:@"id"] isEqualToString:@"u-alice"] && [[person objectForKey:@"deafened"] boolValue];
+    Check(selfMarked, @"the local user is marked and shows the local deafen state");
+
+    NSDictionary *suppressed = [NSDictionary dictionaryWithObjectsAndKeys:
+        [NSDictionary dictionaryWithObjectsAndKeys:@"u-stage", @"id", @"Stage", @"username", @"1234", @"discriminator", nil], @"user",
+        [NSDictionary dictionaryWithObject:[NSNumber numberWithBool:YES] forKey:@"suppress"], @"voice_state", nil];
+    [model applyEvent:@"VOICE_STATE_CREATE" data:suppressed];
+    for (NSDictionary *person in [model participantSnapshots])
+        if ([[person objectForKey:@"id"] isEqualToString:@"u-stage"]) {
+            Check([[person objectForKey:@"muted"] boolValue], @"suppressed users count as muted");
+            Check([[person objectForKey:@"avatar"] isEqualToString:@"default_4"], @"legacy discriminator avatar bucket is #1234 % 5");
+        }
+
+    [model applyChannelSnapshot:[NSDictionary dictionaryWithObjectsAndKeys:@"c-3", @"id", @"Other", @"name",
+        [NSArray array], @"voice_states", nil]];
+    Check([[model participantSnapshots] count] == 0, @"switching channels clears the roster");
+    Check([model isInVoice], @"in voice after a channel snapshot");
 
     [model release];
     [pool drain];

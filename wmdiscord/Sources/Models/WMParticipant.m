@@ -57,6 +57,7 @@ static BOOL WMBoolean(NSDictionary *dictionary, NSString *key)
     if (![voice isKindOfClass:[NSDictionary class]]) voice = [NSDictionary dictionary];
 
     NSString *name = [payload objectForKey:@"nick"];
+    if (![name isKindOfClass:[NSString class]]) name = [voice objectForKey:@"nick"];
     if (![name isKindOfClass:[NSString class]] || [name length] == 0)
         name = [user objectForKey:@"global_name"];
     if (![name isKindOfClass:[NSString class]] || [name length] == 0)
@@ -65,15 +66,25 @@ static BOOL WMBoolean(NSDictionary *dictionary, NSString *key)
     NSString *avatar = [user objectForKey:@"avatar"];
     if (![avatar isKindOfClass:[NSString class]] || [avatar length] == 0) {
         /* Discord's default avatar bucket is derived from the user snowflake. */
-        unsigned long long snowflake = (unsigned long long)strtoull([_userID UTF8String], NULL, 10);
-        avatar = [NSString stringWithFormat:@"default_%llu", (snowflake >> 22) % 6ULL];
+        id discriminator = [user objectForKey:@"discriminator"];
+        long legacy = [discriminator respondsToSelector:@selector(intValue)] ? [discriminator intValue] : 0;
+        if (legacy > 0) {
+            /* Users who still have a legacy #1234 tag use discriminator % 5. */
+            avatar = [NSString stringWithFormat:@"default_%ld", legacy % 5L];
+        } else {
+            unsigned long long snowflake = (unsigned long long)strtoull([_userID UTF8String], NULL, 10);
+            avatar = [NSString stringWithFormat:@"default_%llu", (snowflake >> 22) % 6ULL];
+        }
     }
     [self setAvatarHash:avatar];
     if ([user objectForKey:@"bot"]) [self setBot:WMBoolean(user, @"bot")];
 
-    /* RPC payloads have used both top-level and nested voice-state flags. */
+    /* RPC payloads have used both top-level and nested voice-state flags.
+       Top-level `mute` is "muted locally by you"; it counts as muted too.
+       `suppress` is a stage/AFK-channel server suppression. */
     BOOL muted = WMBoolean(payload, @"mute") || WMBoolean(payload, @"self_mute") ||
-                 WMBoolean(voice, @"mute") || WMBoolean(voice, @"self_mute");
+                 WMBoolean(voice, @"mute") || WMBoolean(voice, @"self_mute") ||
+                 WMBoolean(voice, @"suppress");
     BOOL deafened = WMBoolean(payload, @"deaf") || WMBoolean(payload, @"self_deaf") ||
                     WMBoolean(voice, @"deaf") || WMBoolean(voice, @"self_deaf");
     [self setMuted:muted];

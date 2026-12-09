@@ -1,12 +1,34 @@
-# Security notes
+# Security
 
-> This is an archived experimental project. Review the implementation before use.
+## Reporting
 
-- WMDiscord connects only to the user's local Discord IPC socket. It does not scrape Discord account tokens, read Discord databases, or connect to the private Gateway.
-- The Discord application client secret is read from `WMDISCORD_CLIENT_SECRET` in the process environment. It is not embedded in source and is never saved by WMDiscord.
-- The OAuth access/refresh token response is saved to `${XDG_CONFIG_HOME:-~/.config}/wmdiscord/token.json`.
-- WMDiscord creates its config directory with owner-only permissions where possible and applies mode `0600` to the token file.
-- The token file is still a bearer credential. Anyone who can read it as the same user can potentially use it. Do not upload it, paste it into chat, or include it in backups shared with other people.
-- HTTPS is used for OAuth exchange/refresh with libcurl peer and hostname verification enabled.
-- The overlay currently only reads voice state. It does not mute, deafen, move participants, or invoke other RPC write commands.
-- A distributed public desktop build must not ship a confidential application secret. A future public release needs a proper supported public-client or backend authorization design.
+Please don't open a public issue for a security problem. Use GitHub's
+[private vulnerability reporting](https://github.com/Reedman27/rustcord/security/advisories/new)
+on the Rustcord repository and put "WMDiscord" in the title.
+
+## What WMDiscord touches
+
+- **Network:** the local Discord client (127.0.0.1 websocket or a Unix socket owned by your
+  UID), `streamkit.discord.com` for the one-time token exchange (or `discord.com` in app mode),
+  and `cdn.discordapp.com` for avatars. Every HTTPS request verifies the peer and host name.
+- **Files:** `${XDG_CONFIG_HOME:-~/.config}/wmdiscord/` holds `token-streamkit.json` or
+  `token.json`. The directory is created `0700`. Each token is written to a temporary file
+  created `0600` and then renamed over the old one, so it is never readable by others, even
+  briefly. Avatars are cached under `~/.cache/wmdiscord/avatars/`.
+  The pidfile is in `$XDG_RUNTIME_DIR`.
+- **Discord:** read-only RPC commands. WMDiscord never sends mute, move, message or settings
+  commands. It never reads Discord's own storage or account token.
+
+## Things to know
+
+- A saved token is a bearer credential for the scopes you approved. Don't share it.
+  *Discord → Sign Out* or `wmdiscord --sign-out` deletes it.
+- `WMDISCORD_CLIENT_SECRET` (app mode only) is read from the environment and never written to
+  disk. Don't ship a build with a secret in it.
+- `WMDISCORD_STREAMKIT_TOKEN_URL` only accepts `https://` or `http://` to a loopback address,
+  so a stray environment variable cannot send your authorization code over plain HTTP to another
+  machine.
+- Remote control (`--toggle-overlay` and the others) only signals a process whose pidfile is
+  yours and whose `/proc/<pid>/comm` is WMDiscord's.
+- The X error handler only swallows errors on WMDiscord's own connections. Errors on other
+  connections go to the previous handler.
