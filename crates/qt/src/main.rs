@@ -3,13 +3,14 @@
 //! has no build (musl, e.g. Chimera Linux). Same settings, themes, mods and Rich Presence
 //! as the CEF frontend; only the window and web engine differ.
 
-use std::ffi::{c_char, c_int, c_ulong, c_void, CStr, CString};
+use std::ffi::{c_char, c_int, c_ulong, CStr, CString};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use rustcord_core::settings::{self as rs, Settings, WindowState};
 use rustcord_core::single_instance::{self, Message, Outcome};
-use rustcord_core::{icon, mods, nav, paths, theme};
+use rustcord_core::{icon, mods, nav, paths, plugins, theme};
 
 mod cdp;
 #[path = "../../app/src/mods_cli.rs"]
@@ -23,6 +24,9 @@ struct RcConfig {
     chromium_flags: *const c_char,
     mod_script: *const c_char,
     theme_script: *const c_char,
+    plugin_start_script: *const c_char,
+    plugin_ready_script: *const c_char,
+    spellcheck_languages: *const c_char,
     icon_png: *const u8,
     icon_len: c_ulong,
     x: c_int,
@@ -36,6 +40,10 @@ struct RcConfig {
     close_to_tray: c_int,
     sandbox: c_int,
     open_settings: c_int,
+    spellcheck: c_int,
+    devtools: c_int,
+    csp_bypass_active: c_int,
+    zoom: f64,
 }
 
 extern "C" {
@@ -94,42 +102,23 @@ fn to_c_string(s: String) -> *mut c_char {
     CString::new(s.replace('\0', "")).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
-/// Settings window: the fields as JSON. Free with `rc_string_free`.
-#[no_mangle]
-pub extern "C" fn rc_settings_fields() -> *mut c_char {
-    let dir = paths::config_dir();
-    let s: Settings = rs::load_or_default(&dir.join("settings.json"));
-    let autostart_on = dir
-        .parent()
-        .is_some_and(|x| rustcord_core::edit::autostart_path(x).exists());
-    let fields = rustcord_core::edit::fields(&s, &dir, autostart_on);
-    to_c_string(serde_json::to_string(&fields).unwrap_or_else(|_| "[]".into()))
-}
+/// Set once the DevTools CSP bypass is running (it can only start at launch).
+static CSP_BYPASS: AtomicBool = AtomicBool::new(false);
 
-/// Settings window: apply one change. Returns NULL on success or an error message to show
-/// (free with `rc_string_free`). The value is validated exactly like `config set`.
+/// Settings window backend: one JSON request in, a JSON reply out (see
+/// `rustcord_core::control`). Thread-safe; downloads block, so the window calls the ones that
+/// download from a worker thread. Free the result with `rc_string_free`.
 #[no_mangle]
-pub extern "C" fn rc_settings_apply(key: *const c_char, value: *const c_char) -> *mut c_char {
-    let (key, value) = (cstr(key), cstr(value));
-    let dir = paths::config_dir();
-    let path = dir.join("settings.json");
-    let mut s: Settings = rs::load_or_default(&path);
-    let exe = std::env::current_exe()
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let result =
-        rustcord_core::edit::apply_field(&mut s, &dir, &exe, &key, &value).and_then(|()| {
-            rs::save_atomic(&path, &s).map_err(|e| format!("cannot save settings: {e}"))
-        });
-    match result {
-        Ok(()) => std::ptr::null_mut(),
-        Err(e) => to_c_string(e),
-    }
+pub extern "C" fn rc_call(request: *const c_char) -> *mut c_char {
+    let req = cstr(request);
+    // A panic must never unwind into C++.
+    let reply = std::panic::catch_unwind(|| rustcord_core::control::handle(&mods_cli::ctx(), &req))
+        .unwrap_or_else(|_| r#"{"ok":false,"error":"internal error"}"#.into());
+    to_c_string(reply)
 }
 
 /// # Safety
-/// `p` must be NULL or a pointer returned by `rc_settings_fields` / `rc_settings_apply`,
-/// freed at most once.
+/// `p` must be NULL or a pointer returned by `rc_call`, freed at most once.
 #[no_mangle]
 pub unsafe extern "C" fn rc_string_free(p: *mut c_char) {
     if !p.is_null() {
@@ -197,11 +186,14 @@ fn main() -> ExitCode {
             }
         })
         .unwrap_or_default();
-    let css = theme::build_css(
+    let css = theme::build(
         &config_dir,
-        &settings.themes,
-        settings.accent_color.as_deref(),
-        settings.color_scheme.as_deref(),
+        theme::CssInput {
+            enabled: &settings.themes,
+            online: &settings.online_themes,
+            accent: settings.accent_color.as_deref(),
+            mode: settings.color_scheme.as_deref(),
+        },
     );
     let theme_script = if css.is_empty() {
         String::new()
@@ -211,12 +203,14 @@ fn main() -> ExitCode {
 
     let mut switches = settings.chromium_switches();
     // Online themes (`@import url(https://...)`) need the same CSP bypass as mod clients.
-    let remote_theme = theme::needs_csp_bypass(&config_dir, &settings.themes);
+    let remote_theme =
+        theme::needs_csp_bypass(&config_dir, &settings.themes, &settings.online_themes);
     if (!mod_script.is_empty() || remote_theme) && settings.mod_csp_bypass {
         match cdp::free_port() {
             Some(port) => {
                 switches.push(("remote-debugging-port".into(), Some(port.to_string())));
                 cdp::spawn(port);
+                CSP_BYPASS.store(true, Ordering::Relaxed);
             }
             None => eprintln!("rustcord: no free port, CSP bypass unavailable"),
         }
@@ -242,12 +236,28 @@ fn main() -> ExitCode {
     let flags_c = c(&flags);
     let mod_c = c(&mod_script);
     let theme_c = c(&theme_script);
+    let plugin_start = c(&plugins::bundle(
+        &config_dir,
+        &settings.plugins,
+        plugins::RunAt::DocumentStart,
+    ));
+    let plugin_ready = c(&plugins::bundle(
+        &config_dir,
+        &settings.plugins,
+        plugins::RunAt::DocumentReady,
+    ));
+    let langs = c(&settings
+        .spellcheck_langs(|k| std::env::var(k).ok())
+        .join(","));
     let cfg = RcConfig {
         start_url: start_url.as_ptr(),
         profile_dir: profile_c.as_ptr(),
         chromium_flags: flags_c.as_ptr(),
         mod_script: mod_c.as_ptr(),
         theme_script: theme_c.as_ptr(),
+        plugin_start_script: plugin_start.as_ptr(),
+        plugin_ready_script: plugin_ready.as_ptr(),
+        spellcheck_languages: langs.as_ptr(),
         icon_png: png.as_ptr(),
         icon_len: png.len() as c_ulong,
         x: state.x.unwrap_or(0),
@@ -261,13 +271,16 @@ fn main() -> ExitCode {
         close_to_tray: settings.close_to_tray as c_int,
         sandbox: settings.sandbox as c_int,
         open_settings: open_settings as c_int,
+        spellcheck: settings.spellcheck as c_int,
+        devtools: settings.devtools as c_int,
+        csp_bypass_active: CSP_BYPASS.load(Ordering::Relaxed) as c_int,
+        zoom: settings.zoom_factor(),
     };
 
     // Qt wants a mutable, NUL-terminated argv that outlives the call.
     let args: Vec<CString> = std::env::args().map(|a| c(&a)).collect();
     let mut ptrs: Vec<*mut c_char> = args.iter().map(|a| a.as_ptr() as *mut c_char).collect();
     ptrs.push(std::ptr::null_mut());
-    let _ = std::ptr::null::<c_void>();
     // SAFETY: cfg and all strings it points to live until rc_qt_run returns.
     let code = unsafe { rc_qt_run(args.len() as c_int, ptrs.as_mut_ptr(), &cfg) };
     ExitCode::from(code.clamp(0, 255) as u8)

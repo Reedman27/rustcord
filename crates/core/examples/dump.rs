@@ -3,6 +3,7 @@
 //!   cargo run -q -p rustcord-core --example dump -- png <size>     > icon.png
 //!   cargo run -q -p rustcord-core --example dump -- theme-script   < theme.css   > script.js
 //!   cargo run -q -p rustcord-core --example dump -- mod-script     < Vencord.user.js > wrapped.js
+//!   cargo run -q -p rustcord-core --example dump -- build-css <config dir> <accent> <theme>...
 use std::io::{Read, Write};
 
 fn main() {
@@ -26,9 +27,16 @@ fn main() {
             out.write_all(rustcord_core::mods::wrap_script(&src).as_bytes())
                 .unwrap();
         }
+        Some("build-css") => {
+            let dir = std::path::PathBuf::from(args.get(1).expect("config dir"));
+            let accent = args.get(2).map(String::as_str);
+            let themes: Vec<String> = args.iter().skip(3).cloned().collect();
+            let css = rustcord_core::theme::build_css(&dir, &themes, accent, None);
+            out.write_all(css.as_bytes()).unwrap();
+        }
         _ => {
             eprintln!(
-                "usage: dump png <size> | dump theme-script < css | dump mod-script < bundle"
+                "usage: dump png <size> | dump theme-script < css | dump mod-script < bundle | dump build-css <dir> <accent> <theme>..."
             );
             std::process::exit(2);
         }

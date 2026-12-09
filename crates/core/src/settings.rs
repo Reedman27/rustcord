@@ -63,7 +63,25 @@ pub struct Settings {
     pub mod_csp_bypass: bool,
     /// Which servers may notify, and unread badges (Qt frontend).
     pub notifications: NotifySettings,
+    /// Online themes: https links to CSS, loaded live like Vencord's "Online Themes".
+    pub online_themes: Vec<String>,
+    /// Enabled user plugins (files in `<config>/plugins/<name>.js`), run in order.
+    pub plugins: Vec<String>,
+    /// Spell checking in text fields (Qt frontend; needs Chromium `.bdic` dictionaries).
+    pub spellcheck: bool,
+    /// Spell-check languages such as `en-US`; empty means the system language.
+    pub spellcheck_languages: Vec<String>,
+    /// Page zoom factor, 0.5 to 3.0 (Ctrl+= / Ctrl+- / Ctrl+0 change it).
+    pub zoom: f64,
+    /// GPU acceleration. Turn off if the window stays black or flickers.
+    pub hardware_acceleration: bool,
+    /// Allow the developer tools (Ctrl+Shift+I). Off by default: "paste this into the
+    /// console" is a common way to steal Discord accounts.
+    pub devtools: bool,
 }
+
+pub const MIN_ZOOM: f64 = 0.5;
+pub const MAX_ZOOM: f64 = 3.0;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -85,6 +103,13 @@ impl Default for Settings {
             rpc_browser_origins: Vec::new(),
             mod_csp_bypass: true,
             notifications: NotifySettings::default(),
+            online_themes: Vec::new(),
+            plugins: Vec::new(),
+            spellcheck: true,
+            spellcheck_languages: Vec::new(),
+            zoom: 1.0,
+            hardware_acceleration: true,
+            devtools: false,
         }
     }
 }
@@ -99,6 +124,11 @@ impl Settings {
                 "disable-renderer-backgrounding",
                 "disable-backgrounding-occluded-windows",
             ] {
+                out.push((s.to_string(), None));
+            }
+        }
+        if !self.hardware_acceleration {
+            for s in ["disable-gpu", "disable-gpu-compositing"] {
                 out.push((s.to_string(), None));
             }
         }
@@ -117,6 +147,53 @@ impl Settings {
         }
         out
     }
+}
+
+impl Settings {
+    /// Zoom factor clamped to the supported range (a hand-edited file may hold anything).
+    pub fn zoom_factor(&self) -> f64 {
+        if self.zoom.is_finite() {
+            self.zoom.clamp(MIN_ZOOM, MAX_ZOOM)
+        } else {
+            1.0
+        }
+    }
+
+    /// Spell-check languages to use: the configured ones, else the system language from
+    /// `LC_ALL` / `LC_MESSAGES` / `LANG` (`de_DE.UTF-8` becomes `de-DE`), else `en-US`.
+    pub fn spellcheck_langs(&self, env: impl Fn(&str) -> Option<String>) -> Vec<String> {
+        let configured: Vec<String> = self
+            .spellcheck_languages
+            .iter()
+            .filter(|l| valid_language(l))
+            .cloned()
+            .collect();
+        if !configured.is_empty() {
+            return configured;
+        }
+        let sys = ["LC_ALL", "LC_MESSAGES", "LANG"]
+            .iter()
+            .filter_map(|k| env(k))
+            .find(|v| !v.is_empty())
+            .and_then(|v| {
+                let base = v.split(['.', '@']).next().unwrap_or("").replace('_', "-");
+                (valid_language(&base) && base != "C" && base != "POSIX").then_some(base)
+            });
+        vec![sys.unwrap_or_else(|| "en-US".into())]
+    }
+}
+
+/// `en`, `en-US`, `pt-BR`: letters, optional `-` region. Used as a dictionary file name.
+pub fn valid_language(l: &str) -> bool {
+    let mut parts = l.split('-');
+    let lang = parts.next().unwrap_or("");
+    let region = parts.next();
+    parts.next().is_none()
+        && (2..=3).contains(&lang.len())
+        && lang.chars().all(|c| c.is_ascii_alphabetic())
+        && region.is_none_or(|r| {
+            (2..=3).contains(&r.len()) && r.chars().all(|c| c.is_ascii_alphanumeric())
+        })
 }
 
 fn valid_switch_name(name: &str) -> bool {
@@ -289,6 +366,32 @@ mod tests {
         .sanitized();
         assert_eq!((w.width, w.height), (MIN_WIDTH, 16384));
         assert_eq!((w.x, w.y), (None, None));
+    }
+
+    #[test]
+    fn zoom_gpu_and_languages() {
+        let mut s = Settings {
+            zoom: 9.0,
+            hardware_acceleration: false,
+            ..Default::default()
+        };
+        assert_eq!(s.zoom_factor(), MAX_ZOOM);
+        s.zoom = f64::NAN;
+        assert_eq!(s.zoom_factor(), 1.0);
+        assert!(s
+            .chromium_switches()
+            .contains(&("disable-gpu".into(), None)));
+        let env = |k: &str| (k == "LANG").then(|| "de_DE.UTF-8".to_string());
+        assert_eq!(s.spellcheck_langs(env), vec!["de-DE"]);
+        assert_eq!(s.spellcheck_langs(|_| Some("C".into())), vec!["en-US"]);
+        s.spellcheck_languages = vec!["../x".into(), "pt-BR".into()];
+        assert_eq!(s.spellcheck_langs(|_| None), vec!["pt-BR"]);
+        for ok in ["en", "en-US", "pt-BR", "es-419"] {
+            assert!(valid_language(ok), "{ok}");
+        }
+        for bad in ["", "e", "english", "en_US", "en-US-x", "../en", "en-"] {
+            assert!(!valid_language(bad), "{bad}");
+        }
     }
 
     #[test]

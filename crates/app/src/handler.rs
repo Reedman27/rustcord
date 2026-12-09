@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use cef::*;
 use rustcord_core::single_instance::Message;
-use rustcord_core::{nav, theme};
+use rustcord_core::{nav, plugins, theme};
 
 use crate::{config, external};
 
@@ -44,7 +44,18 @@ impl Handler {
             // blocks; the extensions strip CSP headers, here the main browser bypasses CSP.
             let cfg = config::get();
             let needs_bypass = cfg.settings.mod_client.is_some()
-                || theme::needs_csp_bypass(&cfg.config_dir, &cfg.settings.themes);
+                || theme::needs_csp_bypass(
+                    &cfg.config_dir,
+                    &cfg.settings.themes,
+                    &cfg.settings.online_themes,
+                );
+            if let Some(host) = browser.host() {
+                // Chromium zoom levels are logarithmic: factor = 1.2 ^ level.
+                let z = cfg.settings.zoom_factor();
+                if (z - 1.0).abs() > f64::EPSILON {
+                    host.set_zoom_level(z.ln() / 1.2f64.ln());
+                }
+            }
             if self.browser_list.is_empty() && needs_bypass {
                 if let Some(host) = browser.host() {
                     if let Some(mut params) = dictionary_value_create() {
@@ -324,7 +335,8 @@ wrap_load_handler! {
     struct RustcordLoadHandler;
 
     impl LoadHandler {
-        /// Install the user's theme CSS once each Discord main-frame page has loaded.
+        /// Install the user's theme CSS and document-ready plugins once each Discord
+        /// main-frame page has loaded.
         fn on_load_end(
             &self,
             _browser: Option<&mut Browser>,
@@ -340,17 +352,28 @@ wrap_load_handler! {
                 return;
             }
             let cfg = config::get();
-            let css = theme::build_css(
+            let css = theme::build(
                 &cfg.config_dir,
-                &cfg.settings.themes,
-                cfg.settings.accent_color.as_deref(),
-                cfg.settings.color_scheme.as_deref(),
+                theme::CssInput {
+                    enabled: &cfg.settings.themes,
+                    online: &cfg.settings.online_themes,
+                    accent: cfg.settings.accent_color.as_deref(),
+                    mode: cfg.settings.color_scheme.as_deref(),
+                },
             );
-            if css.is_empty() {
-                return;
+            if !css.is_empty() {
+                let script = CefString::from(theme::injection_script(&css).as_str());
+                frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://theme")), 0);
             }
-            let script = CefString::from(theme::injection_script(&css).as_str());
-            frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://theme")), 0);
+            let ready = plugins::bundle(
+                &cfg.config_dir,
+                &cfg.settings.plugins,
+                plugins::RunAt::DocumentReady,
+            );
+            if !ready.is_empty() {
+                let script = CefString::from(ready.as_str());
+                frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://plugins")), 0);
+            }
         }
     }
 }

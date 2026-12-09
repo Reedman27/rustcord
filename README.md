@@ -1,244 +1,291 @@
 # Rustcord
 
-A Linux-first desktop client written in Rust that hosts the **official Discord web app** inside
-Chromium (CEF, through [`cef-rs`](https://github.com/tauri-apps/cef-rs)). No Electron, no Node.
-Rust owns the process, windows, settings, themes and desktop integration.
+[![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue.svg)](COPYING.LESSER)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-dea584?logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Linux](https://img.shields.io/badge/platform-Linux%20(glibc%20%26%20musl)-FCC624?logo=linux&logoColor=black)](#install)
+[![Qt 6 WebEngine](https://img.shields.io/badge/Qt%206-WebEngine-41CD52?logo=qt&logoColor=white)](#install)
 
-It does not touch user tokens, automate accounts or call private endpoints. You sign in to
-discord.com in the embedded browser like in any browser.
+**Rustcord is a Linux desktop client for Discord, written in Rust, with full theme and
+plugin support and no Electron.** It hosts the official Discord web app in Chromium (Qt
+WebEngine, or CEF) and adds what the browser tab lacks: a real settings menu, a theme
+manager, Vencord / Equicord, its own plugins, Rich Presence for games, per-server
+notifications and a tray icon. It runs on glibc **and musl** systems such as Chimera Linux.
 
-License: GNU LGPL, version 3 or later (`LGPL-3.0-or-later`); every source file carries an
-SPDX header. `COPYING.LESSER` is the license; `COPYING` is the GPLv3 text, which the LGPLv3
-incorporates by reference and which must ship with it. It is not a second, dual license.
-No code was copied from the reference projects (Vesktop, Vencord and others); behaviour was
-reimplemented in Rust.
+You sign in to discord.com in the embedded browser like in any browser. Rustcord never touches
+your token, automates your account or calls private endpoints.
 
-## Status
-
-This is an early build. Read "Not done" before relying on it.
-
-### Verified here
-- `rustcord-core` (URL policy, settings, XDG paths, single instance, theme engine, icon
-  generation): 54 unit tests pass (including Rich Presence over a real socket and both websocket transports).
-- The generated window icon PNG decodes correctly in Pillow, and the theme injection script
-  applies, is idempotent and cannot inject markup in a real Chromium page
-  (`python3 scripts/verify_assets.py`).
-- The real Vencord and Equicord userscript builds, wrapped by the same Rust function the app
-  uses, start in headless Chromium against a stub discord.com page: 179 / 373 plugins
-  register and settings persist (`python3 scripts/verify_mods.py <bundle.user.js>...`).
-  That is the page-side half only; the CEF injection path itself has never run.
-- `rustcord` (the CEF application) **type-checks and passes clippy `-D warnings`** against the
-  real cef-rs 156.6.0 bindings (`--features dox`).
-
-- `rustcord-qt` (Qt WebEngine frontend) **runs** in a virtual display against a local stand-in
-  for discord.com (`scripts/qt_e2e/run.sh <Equicord.user.js>`): real Equicord bundle with 373
-  plugins at document start, `quick.css`, a CSP-blocked external stylesheet made to load by the
-  DevTools bypass, WebRTC APIs, a desktop notification arriving on D-Bus, and a simulated game's
-  Rich Presence reaching the page and being cleared again.
-
-- The Qt **settings window** (`rustcord-qt --settings`, tray menu, Ctrl+,) opens in a virtual
-  display; toggling checkboxes with the keyboard changed `settings.json` and created the autostart
-  entry, and a second `--settings` launch reused the running window. Looks and layout checked in a
-  screenshot only on Qt 6.4 / xcb.
-- `scripts/install-qt.sh` installs the binary, desktop entry and icon into a temp prefix.
-
-### Not verified (never run)
-- The **CEF** application (`rustcord`) has not been linked or launched; its sandbox could not run
-  Chromium. Login, text chat, voice, camera, navigation guard in a live page, window-state
-  restore, deep links: nothing seen working. The first run on your machine is the real test.
-- Neither frontend has been run against the real discord.com (no account or access here), so
-  login, voice, video and screenshare are unconfirmed on both.
-- Qt: tray, pop-out windows, the screen-share picker (compiled only on Qt 6.7+; I had 6.4) and
-  your distro's Qt build are unconfirmed.
-
-## What is implemented
-
-| Feature | Where |
+| | |
 |---|---|
-| CEF main window loading discord.com (stable, canary or ptb), no browser toolbar | `crates/app/src/{browser_process,window}.rs` |
-| Navigation guard: main frame may only load exact Discord hosts over https; everything else opens with `xdg-open` (http, https, mailto only) | `core/nav.rs`, `app/handler.rs` |
-| Pop-outs: Discord popups open in their own window, other popups go to the system browser | `app/handler.rs` |
-| Mic and camera permission granted only to Discord origins | `app/handler.rs` |
-| Window size, position and maximized state persisted (atomic JSON) | `core/settings.rs`, `app/window.rs` |
-| Persistent login (browser profile in `~/.local/share/rustcord/profile`) | `app/main.rs` |
-| Single instance over `$XDG_RUNTIME_DIR/rustcord.sock`; second launch focuses the window | `core/single_instance.rs` |
-| `discord://` deep links (`rustcord discord://-/channels/...`, `.desktop` MimeType) | `core/nav.rs`, `packaging/` |
-| Settings file with Chromium switch passthrough and background-throttling off | `core/settings.rs` |
-| Theme engine: `themes/*.css`, `quick.css`, accent colour, forced dark or light, injected after page load | `core/theme.rs`, `app/handler.rs` |
-| System tray (StatusNotifierItem via `ksni`): retries up to 30 s for a tray host, Show and Quit menu, left click shows the window, optional close-to-tray that only applies while the tray is registered | `app/tray.rs`, `core/tray_icon.rs` |
-| Window class (`WM_CLASS` rustcord/Rustcord, role main/popup), window and app icon, minimum size | `app/window.rs`, `app/icon.rs` |
-| `rustcord config show/set`, `themes list/enable/disable`, `autostart enable/disable` (CLI, since there is no settings window) | `core/edit.rs`, `app/mods_cli.rs` |
-| Qt frontend: window, tray (SNI or XEmbed), downloads, D-Bus notifications, CSP bypass for online themes, pop-outs | `crates/qt/` |
-| Selective notifications and unread badges (Qt build): per-server allow/block list, DMs switch, freedesktop notification daemon or XDG portal, tray-icon count, launcher badge | `core/notify.rs`, `crates/qt/src/notify.rs` |
-| Settings window (Qt build): switches, choices, accent colour, themes, autostart; each change is validated and saved by the same code as `config set`. Open with the tray menu, Ctrl+, or `rustcord-qt --settings` | `core/edit.rs`, `qt/src/shim.cpp` |
-| Browser RPC websocket on `127.0.0.1:6463..6472` (Discord's own origins plus `rpc_browser_origins`; native tools without an Origin) | `core/rpc.rs` |
-| XDG config and data directories, no hard-coded paths, no systemd | `core/paths.rs` |
+| **Use it** | [Install](#install), launch `rustcord-qt`, sign in. Open the settings with `Ctrl+,` or the tray icon. |
+| **Theme it** | Settings → Themes: install from a link, import BetterDiscord / Vencord themes, edit live. [Themes guide](docs/THEMES.md) |
+| **Extend it** | Settings → Plugins: Vencord, Equicord, or your own JavaScript plugins. [Plugins guide](docs/PLUGINS.md) |
+| **Build on it** | [How it works](#how-it-works) · [Audit](AUDIT.md) · [Changelog](docs/CHANGELOG.md) |
 
-## Build
+---
 
-Needs Rust (stable), a C++ toolchain, CMake, Ninja, and the usual Chromium runtime libraries
-(GTK3, NSS, ALSA or PipeWire, X11 libraries). The cef crate downloads CEF on first build.
+## Features
 
-```sh
-cargo test -p rustcord-core          # no CEF needed
-cargo clippy --workspace --features rustcord/dox -- -D warnings   # type-check without CEF
-./scripts/build.sh                   # full build into dist/rustcord (downloads CEF once)
+**Discord, as a desktop app**
+- The official Discord web app (stable, PTB or Canary) in its own window, with login kept between starts
+- Voice, video and screen share permissions for Discord only; links to other sites open in your browser
+- Pop-out windows, `discord://` links, single instance, window size and position remembered
+- Zoom (`Ctrl+=` / `Ctrl+-` / `Ctrl+0`, saved), reload (`Ctrl+R`), spell checking, downloads to `~/Downloads`
+- Tray icon with an unread badge, close-to-tray, start minimized, start at login
+
+**Themes**
+- Theme manager: name, version, author and description from the theme's header
+- Install from a link (GitHub file pages work), import a file, or write your own in the built-in editor
+- BetterDiscord and Vencord `.theme.css` themes work unchanged, `@import` and remote fonts included
+- Online theme links that always follow the author's latest version
+- Accent colour picker exposed to every theme as `var(--rustcord-accent)`, forced dark / light
+- Quick CSS, starter themes (*OLED Black*, *Accent Everywhere*), and every change **applies live**
+
+**Plugins**
+- **Vencord and Equicord** (opt-in): one-click install from the settings window, SHA-256 checked on every start
+- **Rustcord plugins**: your own JavaScript files, run before Discord or once it's ready, isolated from each other
+- Plugins start off and ask before they're enabled. No "install plugin from link", on purpose
+
+**Notifications and presence**
+- Choose which servers may notify you (allow list or block list, DMs on or off)
+- Desktop notifications through your notification daemon or the XDG portal
+- Built-in Rich Presence server in Rust: games that support Discord show up as "Playing", no arRPC or Node
+- Optional detection of running games (including Wine / Proton)
+
+## The settings menu
+
+Everything is in one window, laid out like Discord's own settings. Every value is checked
+before it's saved (by the same code as the `config set` command), and changes that can apply
+live do so at once. The rest offer a **Restart now** button.
+
+| Themes | Plugins |
+|---|---|
+| ![Themes page: installed themes with enable checkboxes, edit, reorder, install and import buttons, Quick CSS and online theme links](docs/screenshots/settings-themes.png) | ![Plugins page: Vencord/Equicord installer and the list of Rustcord plugins](docs/screenshots/settings-plugins.png) |
+| **Appearance** | **Notifications** |
+| ![Appearance page: colour scheme, accent colour picker, zoom and spell checking](docs/screenshots/settings-appearance.png) | ![Notifications page: per-server filter, DMs switch, unread badge and delivery method](docs/screenshots/settings-notifications.png) |
+
+<sub>Screenshots of the Qt build on Qt 6.4 in a virtual display, with the default Qt style.
+It follows your desktop's Qt theme. More in [docs/screenshots](docs/screenshots/).</sub>
+
+The settings window is part of the Qt build. The CEF build reads the same settings file and
+has the same command-line tools (`rustcord help`).
+
+---
+
+## Install
+
+Rustcord has two frontends that share everything except the browser engine:
+
+| Build | Browser engine | Use it on | Status |
+|---|---|---|---|
+| `rustcord-qt` (default) | Qt 6 WebEngine from your distribution | Any Linux, **including musl** (Chimera, Alpine) | Runs; tested in a virtual display |
+| `rustcord` | Chromium Embedded Framework, downloaded at build time | glibc distributions | Type-checks; never run yet |
+
+### Qt build (recommended)
+
+Needs Rust (stable), a C++ compiler, `pkg-config` and the Qt 6 WebEngine development package.
+
+```bash
+# Debian / Ubuntu
+sudo apt install qt6-webengine-dev qt6-base-dev pkg-config clang
+# Chimera Linux (check names with `apk search`)
+apk add qt6-qtwebengine-devel rust cargo clang pkgconf
+```
+
+```bash
+git clone https://github.com/Reedman27/rustcord.git
+cd rustcord
+./scripts/install-qt.sh        # builds and installs to ~/.local (binary, desktop entry, icon)
+rustcord-qt
+```
+
+### CEF build
+
+Also needs CMake, Ninja and the usual Chromium runtime libraries (GTK3, NSS, ALSA or PipeWire,
+X11). The `cef` crate downloads CEF once.
+
+```bash
+./scripts/build.sh             # full build into dist/rustcord
 dist/rustcord/rustcord
 ```
 
-`build.sh` keeps the CEF download in `~/.cache/rustcord/cef` (override with `CEF_PATH`) and
-copies the runtime next to the executable. The binary looks for `libcef.so` in its own
-directory, so run it from `dist/rustcord`, not from `target/`.
+The binary looks for `libcef.so` next to itself, so run it from `dist/rustcord`. If Chromium's
+sandbox cannot start (no setuid `chrome-sandbox`), set `sandbox` off in the settings.
 
-If Chromium's sandbox cannot start (no setuid `chrome-sandbox`), either install it setuid root
-or set `"sandbox": false` in `~/.config/rustcord/settings.json`.
+A Flatpak recipe (`scripts/flatpak.sh`) and a draft Chimera `cports` template
+(`packaging/chimera/template.py`) exist; both are untested.
+
+---
+
+## Themes in 30 seconds
+
+```bash
+rustcord-qt themes starters                    # add OLED Black and Accent Everywhere
+rustcord-qt themes enable oled-black
+rustcord-qt themes install https://github.com/<user>/<repo>/blob/main/Theme.theme.css
+rustcord-qt config set accent_color '#e91e63'
+```
+
+Or do all of it from **Settings → Themes** and watch it apply live. Full guide, including how
+Rustcord makes `@import` themes work and why a theme beats Discord's own CSS:
+**[docs/THEMES.md](docs/THEMES.md)**.
+
+## Plugins in 30 seconds
+
+```bash
+rustcord-qt mods install equicord && rustcord-qt mods enable equicord   # or vencord
+rustcord-qt plugins import ~/my-plugin.js && rustcord-qt plugins enable my-plugin
+```
+
+Discord's terms forbid client modifications; using them is your choice and your risk. Plugins
+run with the same access as Discord, including your login, so only run code you trust. Full
+guide, limits and the plugin API: **[docs/PLUGINS.md](docs/PLUGINS.md)**.
 
 ## Configuration
 
-`~/.config/rustcord/settings.json` (all keys optional):
+Everything lives in `~/.config/rustcord/` (or `$XDG_CONFIG_HOME/rustcord`):
 
-```json
-{
-  "branch": "stable",
-  "start_minimized": false,
-  "disable_background_throttling": true,
-  "sandbox": true,
-  "tray": true,
-  "close_to_tray": false,
-  "extra_switches": ["force-device-scale-factor=1.25"],
-  "themes": ["midnight"],
-  "accent_color": "#5865f2",
-  "color_scheme": "dark"
-}
+| Path | What |
+|---|---|
+| `settings.json` | All settings. A malformed file is kept as `settings.json.bad` and defaults are used. |
+| `themes/*.css`, `quick.css` | Themes and your own CSS |
+| `plugins/*.js` | Rustcord plugins |
+
+The settings window covers every key. From a terminal:
+
+```bash
+rustcord-qt config keys                      # every key `config set` accepts
+rustcord-qt config set zoom 1.1
+rustcord-qt config set extra_switches 'enable-features=WebRTCPipeWireCapturer'
+rustcord-qt notify mode allow && rustcord-qt notify add Rust Programming
+rustcord-qt help                             # everything else
 ```
 
-Put theme CSS in `~/.config/rustcord/themes/<name>.css` and list the name in `themes`.
-`~/.config/rustcord/quick.css` is always applied last. The accent colour is exposed to CSS as
-`var(--rustcord-accent)`. Changes apply on the next page load or restart.
+### Rich Presence
 
-Themes that pull from other hosts (`@import url(https://...)`, remote `url()` images or fonts) are
-detected automatically and Discord's CSP is bypassed for them, with or without a mod client
-(Qt: through the loopback DevTools port, which `mod_csp_bypass: false` turns off; CEF: in-process).
-The theme `<style>` element is re-created if Discord removes it. A malformed settings
-file is kept as `settings.json.bad` and defaults are used.
+Rustcord runs a Discord IPC server (`$XDG_RUNTIME_DIR/discord-ipc-N`) and the browser RPC
+websocket (`127.0.0.1:6463`), so games and tools that set a presence work without arRPC or
+Node. It feeds Vencord / Equicord's **WebRichPresence (arRPC)** plugin on `127.0.0.1:1337`;
+turn that plugin on inside Discord. Browser pages may set a presence only from Discord's own
+origins or ones you list under **Allowed web origins**. Only `SET_ACTIVITY` is implemented.
+Game detection is opt-in: download the game list once (Settings → Rich Presence), then turn on
+"Detect running games".
 
-## Chimera Linux and other musl systems (native Qt WebEngine build)
+### Selective notifications (Qt build)
 
-CEF/Chromium binaries are glibc-only, so on musl Rustcord uses **Qt WebEngine** (Chromium, built
-by your distro) through the `rustcord-qt` frontend. It shares everything else with the CEF
-build: settings, themes, Vencord/Equicord, Rich Presence, single instance, deep links.
+Choose which servers may notify you and raise the unread badge. The server is read from
+Discord's notification title, `Author (#channel, Server)`; if Discord changes that format, such
+notifications are treated as DMs.
 
-```
-apk add qt6-qtwebengine-devel rust cargo clang pkgconf     # package names: check `apk search`
-./scripts/install-qt.sh                                    # builds and installs to ~/.local
-rustcord-qt
-target/release/rustcord-qt mods install equicord && target/release/rustcord-qt mods enable equicord
-```
+---
 
-Verified in a virtual display (Qt 6.4, Ubuntu, `scripts/qt_e2e/run.sh <Equicord.user.js>`): the real
-Equicord bundle runs at document start with 373 plugins registered, `quick.css` applies, WebRTC
-APIs exist, and a simulated game's presence reaches the page through the bridge and is cleared when
-the game exits. **Not verified:** real Discord login, voice/video/screenshare, the tray, pop-out
-windows, and your Qt version (Chimera's is newer; I used only long-stable APIs). Voice with
-Qt WebEngine depends on how your distro built it; Qt 6.7+ adds a proper screen-share picker that
-this build does not use yet. Qt's tray falls back to XEmbed, so a Window Maker dock tray works.
+## How it works
 
-A Flatpak recipe also exists (`scripts/flatpak.sh`, CEF inside Flatpak) as a fallback; it is untested.
-
-## Vencord / Equicord (opt-in, off by default)
-
-Rustcord runs the projects' own standalone `*.user.js` builds unmodified at document start,
-so your plugins and themes work as they do in the browser extension (settings and themes are
-stored in the profile). Discord's terms forbid client modifications; this is your choice and
-your risk.
-
-```
-rustcord mods install equicord     # or vencord; records the SHA-256, nothing runs on its own
-rustcord mods enable equicord
-rustcord mods status
-rustcord mods path ~/my-Equicord.user.js   # your own build (userplugins) instead
+```mermaid
+flowchart LR
+    user(["You"]) --> window["Rustcord window<br/>Qt WebEngine or CEF"]
+    window -- "HTTPS" --> discord["discord.com<br/>official web app"]
+    subgraph rust["Rust (rustcord-core)"]
+        settings["Settings + validation"]
+        themes["Theme engine"]
+        plugins["Plugins + mod loader"]
+        rpc["Rich Presence server"]
+        notify["Notification filter"]
+    end
+    menu["Settings menu<br/>(C++/Qt)"] -- "JSON calls" --> settings
+    themes -- "style injection" --> window
+    plugins -- "scripts at document start / ready" --> window
+    games(["Games and tools"]) -- "discord-ipc / ws :6463" --> rpc
+    rpc -- "ws :1337" --> window
+    window -- "notifications" --> notify --> desktop(["Notification daemon / portal"])
 ```
 
-The bundle is verified against its recorded hash on every start. Updating is manual
-(`mods update`), because the bundle runs with full page privileges. Plain CSS themes still
-go in `~/.config/rustcord/themes/` and `quick.css`, with or without a mod client.
-
-## Selective notifications (Qt build)
-
-Choose which servers may raise desktop notifications and unread badges:
+All policy lives in `rustcord-core`, plain Rust with no browser engine, so it is unit-tested:
+which URLs may load, settings validation, the theme engine, plugins, the RPC servers and the
+notification filter. The frontends own only windows and the browser engine. The Qt settings
+window holds no logic of its own: it sends JSON requests to `rustcord_core::control` and shows
+the answers.
 
 ```
-rustcord-qt notify mode allow          # off (default) | allow | block
-rustcord-qt notify add Rust Lang       # server name as Discord shows it, case-insensitive
-rustcord-qt notify dms off             # DMs follow this switch when mode is allow/block
-rustcord-qt notify show
-rustcord-qt notify backend auto        # auto: portal inside Flatpak, else the notification daemon
-```
-
-Notifications go to `org.freedesktop.Notifications` (dunst, mako, swaync, ...) or the XDG desktop
-portal, and clicking one focuses Rustcord. Allowed ones that arrive while the window is unfocused
-are counted per server: the number is drawn on the tray icon (tooltip lists servers) and sent as a
-Unity LauncherEntry signal for docks that support it. Verified in the virtual-display test: an
-allowed server notifies and badges, a blocked server and a blocked DM do nothing. **Heuristic**:
-the server is read from Discord's notification title `Author (#channel, Server)`; if Discord
-changes that format, those notifications are treated as DMs. Not verified against real Discord,
-and click-to-focus was not exercised. The CEF build has no filtering.
-
-## Rich Presence (RPC)
-
-Rustcord has a built-in, pure-Rust Discord IPC server (`$XDG_RUNTIME_DIR/discord-ipc-N`) so
-games and tools that set a presence work without arRPC or Node. It feeds the
-**WebRichPresence (arRPC)** plugin that Vencord and Equicord include, which connects to
-`ws://127.0.0.1:1337` (loopback only, Discord origins only). Enable that plugin in Discord's
-Vencord/Equicord settings. Tested with a simulated game and bridge client (6 tests); not tested with a
-real game. Game detection is opt-in: `rustcord-qt rpc update-games` downloads Discord's list of known games,
-then `config set rpc_detect_games on` shows running ones as playing (process matching, including
-Wine paths, unit-tested against a fake /proc; the real list was not downloadable here).
-
-The browser transport (`ws://127.0.0.1:6463/?v=1&client_id=<id>&encoding=json`, ports 6463 to
-6472) lets web pages and tools that use Discord's browser RPC set a presence. To keep random
-websites from changing your status, a browser page is accepted only from Discord's own origins
-or an exact origin you list in `rpc_browser_origins` in `settings.json`; clients that send no
-Origin (native tools) are always accepted. Only `SET_ACTIVITY` is implemented: invites, deep
-links and the rest of the RPC command set are acknowledged and ignored. Tested with a
-simulated page (connect, set, clear on close, rejected origins, bad version and client id);
-not with a real web game. Not implemented: Flatpak socket sharing. Set `"rpc": false` to turn
-all of it off.
-
-## Not done (honest list)
-
-- **CEF build never run**, see above. The Qt build ran only against a stand-in page.
-- **Tray on Window Maker with the CEF build**: needs a StatusNotifier host (`snixembed`). The Qt
-  build falls back to XEmbed, which a dock tray provides.
-- **Notifications**: filtering and badges exist for the Qt build only; CEF uses Chromium's default.
-- **Screenshare**: no per-app audio routing (needs PipeWire work). CEF shows Chromium's own
-  picker or nothing; Qt 6.7+ gets a simple list dialog (uncompiled here); Qt below 6.7 cannot
-  select a source.
-- **Vencord/Equicord**: plugins that need Vesktop's native layer (`VencordNative`) are
-  unavailable; cross-origin requests use a `fetch` shim, so hosts without CORS headers fail.
-  Equicloud sync is not implemented.
-- **Rich Presence**: the browser RPC handles `SET_ACTIVITY` only. Game detection exists but was only
-  tested against a fake process table and a hand-written list.
-- **Global shortcuts and badge count**: not implemented (no portable way on plain X11 without
-  grabbing keys; I did not want to guess).
-- **Frameless window mode**, multiple main windows, **audio device enumeration**: not implemented.
-- **Settings window**: Qt build only (the CEF build still uses the CLI). It covers the common
-  switches; `mod_client`, notification rules and `extra_switches` are still CLI or JSON. No Slint
-  interface.
-- **Plugin system (WASM)**: not started, no placeholder on purpose.
-- **Overlay**: not started.
-- **Packaging**: `.desktop` file, `scripts/install-qt.sh`, an untested Flatpak recipe and a
-  draft Chimera `cports` template (`packaging/chimera/template.py`, never built; needs a release
-  tag, the repo URL and a checksum). No ebuild, apk or AppImage.
-- **Proprietary codecs**: official CEF builds lack H.264/AAC/Widevine (calls use VP8/VP9/Opus and
-  are unaffected). Qt WebEngine depends on how your distro built it.
-
-## Layout
-
-```
-crates/core   pure logic, fully unit-tested, no CEF
-crates/app    the CEF application (binary: rustcord)
-crates/qt     the Qt WebEngine application (binary: rustcord-qt), C++ shim in src/shim.cpp
+crates/core   all logic, unit-tested, no browser engine
+crates/qt     Qt WebEngine frontend (binary: rustcord-qt), C++ shim in src/shim.cpp
+crates/app    CEF frontend (binary: rustcord)
 packaging/    desktop entry, icon, Flatpak recipe, draft Chimera template
-scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
+scripts/      build, install and verification scripts (qt_e2e/ = virtual-display test)
+docs/         guides, changelog, screenshots
 ```
+
+**Tech stack:** Rust 2021, Qt 6 WebEngine (C++17 shim, no moc), CEF via
+[`cef-rs`](https://github.com/tauri-apps/cef-rs), serde, tungstenite, zbus, ureq (rustls).
+
+---
+
+## Project status
+
+Rustcord is young and changes often. What was actually checked:
+
+| Check | Result |
+|---|---|
+| Unit tests, `cargo test --workspace` | 75 pass |
+| `cargo clippy -D warnings` on every crate, CEF type-checked against the real bindings | clean |
+| Qt build end-to-end in a virtual display (`scripts/qt_e2e/run.sh`) against a local stand-in for discord.com, with the real Equicord build | passes: 376 plugins load, themes (incl. `@import` and online links), plugins, CSP bypass, notifications, unread badge, Rich Presence |
+| Theme injection in an independent Chromium (`scripts/verify_assets.py`) | passes |
+| Settings window driven with real clicks | themes, reorder, editor, validation, zoom, devtools gate, restart |
+| Real discord.com in the Qt build | login page loads, themes apply live |
+
+**Not verified yet:** logging in to a real account (none available where this was tested), so
+voice, video and screen share are unconfirmed; the CEF build has never been linked or run; the
+tray and pop-outs on a real desktop; Qt versions other than 6.4.
+
+**Known gaps:** no settings window in the CEF build (CLI only); screen-share source picker
+only on Qt 6.7+; no per-app screen-share audio; no global shortcuts; Vencord / Equicord plugins
+that need Vesktop's native layer are unavailable; the browser RPC handles `SET_ACTIVITY` only;
+no AppImage or distro packages yet. The latest audit, with what was fixed and why, is in
+**[AUDIT.md](AUDIT.md)**.
+
+---
+
+## Development & AI Assistance
+
+Rustcord was developed with substantial assistance from Anthropic's Claude AI models.
+
+These models assisted with software architecture, implementation, debugging, code reviews,
+testing, documentation, and ongoing development.
+
+The project is maintained by Reedman27, who directs development, makes project decisions and
+reviews changes.
+
+AI-assisted development is an important part of the project's workflow, with changes subject
+to testing and review.
+
+*Rustcord is an independent project. It is not affiliated with, sponsored by, or endorsed by
+Anthropic or Discord. Vencord and Equicord are separate projects by their own authors.*
+
+---
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Before a pull request, run:
+
+```bash
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Logic belongs in `crates/core` with a unit test; the frontends should only wire it up.
+
+## Bugs and support
+
+- **Found a bug or have an idea?** [Open an issue](https://github.com/Reedman27/rustcord/issues/new).
+- **Security problem?** Please don't post details publicly; contact the maintainer through GitHub first.
+- Rustcord is a personal project maintained in spare time. Help is best-effort.
+
+## License and credits
+
+Rustcord is released under the GNU Lesser General Public License, version 3 or later
+(`LGPL-3.0-or-later`); every source file carries an SPDX header. `COPYING.LESSER` is the
+license text. © 2026 Reedman27.
+
+- No code was copied from Vesktop, Vencord or other reference projects; behaviour was reimplemented in Rust.
+- [Vencord](https://github.com/Vendicated/Vencord) and [Equicord](https://github.com/Equicord/Equicord) are downloaded from their official releases at your request and are not part of Rustcord.
+- Built on [Qt WebEngine](https://doc.qt.io/qt-6/qtwebengine-index.html) and [CEF](https://bitbucket.org/chromiumembedded/cef) via [cef-rs](https://github.com/tauri-apps/cef-rs).

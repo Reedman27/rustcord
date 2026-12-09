@@ -83,24 +83,35 @@ wrap_browser_process_handler! {
     }
 }
 
-/// If a mod client is enabled, read and verify its bundle and pass it to the renderer.
+/// Code to run at document start in the renderer: the verified mod client bundle (if one is
+/// enabled) followed by the user plugins that ask to run before Discord. The renderer is
+/// sandboxed and cannot read files, so it is handed over in the browser's `extra_info`.
 fn mod_extra_info(cfg: &config::Config) -> Option<DictionaryValue> {
-    use rustcord_core::{mods, paths};
-    let client = cfg.settings.mod_client?;
-    let custom = cfg.settings.mod_script.as_deref().map(std::path::Path::new);
-    match mods::load_script(&paths::data_dir(), client, custom) {
-        Ok(src) => {
-            let dict = dictionary_value_create()?;
-            let wrapped = mods::wrap_script(&src);
-            dict.set_string(
-                Some(&CefString::from(crate::renderer::EXTRA_KEY)),
-                Some(&CefString::from(wrapped.as_str())),
-            );
-            Some(dict)
-        }
-        Err(e) => {
-            eprintln!("rustcord: {} not loaded: {e}", client.name());
-            None
+    use rustcord_core::{mods, paths, plugins};
+    let mut script = String::new();
+    if let Some(client) = cfg.settings.mod_client {
+        let custom = cfg.settings.mod_script.as_deref().map(std::path::Path::new);
+        match mods::load_script(&paths::data_dir(), client, custom) {
+            Ok(src) => script.push_str(&mods::wrap_script(&src)),
+            Err(e) => eprintln!("rustcord: {} not loaded: {e}", client.name()),
         }
     }
+    let early = plugins::bundle(
+        &cfg.config_dir,
+        &cfg.settings.plugins,
+        plugins::RunAt::DocumentStart,
+    );
+    if !early.is_empty() {
+        script.push('\n');
+        script.push_str(&early);
+    }
+    if script.is_empty() {
+        return None;
+    }
+    let dict = dictionary_value_create()?;
+    dict.set_string(
+        Some(&CefString::from(crate::renderer::EXTRA_KEY)),
+        Some(&CefString::from(script.as_str())),
+    );
+    Some(dict)
 }
