@@ -1,17 +1,25 @@
 # Rustcord
 
-A Linux-first desktop client written in Rust that hosts the **official Discord web app** inside
-Chromium (CEF, through [`cef-rs`](https://github.com/tauri-apps/cef-rs)). No Electron, no Node.
-Rust owns the process, windows, settings, themes and desktop integration.
+[![License: LGPL-3.0-or-later](https://img.shields.io/badge/license-LGPL--3.0--or--later-blue.svg)](COPYING.LESSER)
+![Rust](https://img.shields.io/badge/Rust-stable-B7410E?logo=rust&logoColor=white)
+![Platform: Linux](https://img.shields.io/badge/platform-Linux-FCC624?logo=linux&logoColor=black)
 
-It does not touch user tokens, automate accounts or call private endpoints. You sign in to
-discord.com in the embedded browser like in any browser.
+**Rustcord is a Linux-first Discord desktop client written in Rust.** It hosts
+the **official Discord web app** inside Chromium (CEF, through
+[`cef-rs`](https://github.com/tauri-apps/cef-rs), or Qt WebEngine). No Electron,
+no Node. Rust owns the process, windows, settings, themes and desktop
+integration.
 
-License: GNU LGPL, version 3 or later (`LGPL-3.0-or-later`); every source file carries an
-SPDX header. `COPYING.LESSER` is the license; `COPYING` is the GPLv3 text, which the LGPLv3
-incorporates by reference and which must ship with it. It is not a second, dual license.
-No code was copied from the reference projects (Vesktop, Vencord and others); behaviour was
-reimplemented in Rust.
+It does not touch user tokens, automate accounts or call private endpoints. You
+sign in to discord.com in the embedded browser like in any browser.
+
+| | |
+|---|---|
+| **Build it** | [CEF build](#build) · [Qt WebEngine build for musl / Chimera](#chimera-linux-and-other-musl-systems-native-qt-webengine-build) |
+| **Install it** | Packaged (Qt frontend) in [reedman-overlay](https://github.com/Reedman27/reedman-overlay) for Chimera, Arch, Fedora, openSUSE and Gentoo |
+| **Know the limits** | [Status](#status) · [Not done (honest list)](#not-done-honest-list) · [Layout](#layout) |
+
+---
 
 ## Status
 
@@ -51,6 +59,8 @@ This is an early build. Read "Not done" before relying on it.
 - Qt: tray, pop-out windows, the screen-share picker (compiled only on Qt 6.7+; I had 6.4) and
   your distro's Qt build are unconfirmed.
 
+---
+
 ## What is implemented
 
 | Feature | Where |
@@ -73,6 +83,8 @@ This is an early build. Read "Not done" before relying on it.
 | Settings window (Qt build): switches, choices, accent colour, themes, autostart; each change is validated and saved by the same code as `config set`. Open with the tray menu, Ctrl+, or `rustcord-qt --settings` | `core/edit.rs`, `qt/src/shim.cpp` |
 | Browser RPC websocket on `127.0.0.1:6463..6472` (Discord's own origins plus `rpc_browser_origins`; native tools without an Origin) | `core/rpc.rs` |
 | XDG config and data directories, no hard-coded paths, no systemd | `core/paths.rs` |
+
+---
 
 ## Build
 
@@ -242,3 +254,60 @@ crates/qt     the Qt WebEngine application (binary: rustcord-qt), C++ shim in sr
 packaging/    desktop entry, icon, Flatpak recipe, draft Chimera template
 scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
 ```
+
+---
+
+## Development & AI Assistance
+
+Rustcord was developed with substantial assistance from Anthropic's Claude AI
+models.
+
+These models assisted with software architecture, implementation, debugging,
+code reviews, testing, documentation, and ongoing development.
+
+The project is maintained by Reedman27, who directs development, makes project
+decisions, reviews changes, and tests the results.
+
+AI-assisted development is an important part of the project's workflow, with
+changes subject to testing and review.
+
+*Rustcord is an independent project. It is not affiliated with, sponsored by,
+or endorsed by Anthropic or Discord.*
+
+---
+
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Before sending a PR, run
+the checks that need no CEF:
+
+```sh
+cargo test -p rustcord-core
+cargo clippy --workspace --features rustcord/dox -- -D warnings
+```
+
+## Bugs and support
+
+- **Found a bug or have an idea?** [Open an issue](https://github.com/Reedman27/rustcord/issues).
+- Rustcord is a personal project maintained in spare time. Help is best-effort
+  and there's no support SLA.
+
+## Project status
+
+Rustcord is an **early build** and changes often. The core library is unit
+tested and the Qt build has run end to end against a stand-in page, but the CEF
+build has never been launched and neither frontend has been tried against the
+real discord.com. Read [Not done](#not-done-honest-list) before relying on it.
+
+## License and credits
+
+Rustcord is released under the GNU LGPL, version 3 or later
+(`LGPL-3.0-or-later`); every source file carries an SPDX header.
+`COPYING.LESSER` is the license; `COPYING` is the GPLv3 text, which the LGPLv3
+incorporates by reference and which must ship with it. It is not a second, dual
+license. © 2026 Reedman27.
+
+- No code was copied from the reference projects (Vesktop, Vencord and others);
+  behaviour was reimplemented in Rust.
+- Chromium embedding by [CEF](https://bitbucket.org/chromiumembedded/cef) through
+  [cef-rs](https://github.com/tauri-apps/cef-rs), or by Qt WebEngine.
