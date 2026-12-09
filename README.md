@@ -241,7 +241,10 @@ all of it off.
 - **Overlay**: not started.
 - **Packaging**: `.desktop` file, `scripts/install-qt.sh`, an untested Flatpak recipe and a
   draft Chimera `cports` template (`packaging/chimera/template.py`, never built; needs a release
-  tag, the repo URL and a checksum). No ebuild, apk or AppImage.
+  tag, the repo URL and a checksum). This repository ships no ebuild, apk or AppImage itself;
+  distro packages of the Qt build (Chimera cports, Arch, Fedora, openSUSE and a live Gentoo
+  ebuild, `net-im/rustcord`) are maintained in
+  [reedman-overlay](https://github.com/Reedman27/reedman-overlay).
 - **Proprietary codecs**: official CEF builds lack H.264/AAC/Widevine (calls use VP8/VP9/Opus and
   are unaffected). Qt WebEngine depends on how your distro built it.
 
