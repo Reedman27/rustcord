@@ -1,5 +1,45 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Generated application icon (tray and window), so no image asset has to be shipped.
+//! The application icon: `packaging/icons/rustcord.svg` (same style as ReedBrowser's), rendered
+//! to PNGs and raw RGBA images that are compiled in, so nothing has to be found at run time.
+//! Regenerate after editing the SVG: see `packaging/icons/README.md`.
+//! The circle functions below are the old generated placeholder, kept for tests and tools.
+
+/// PNG renderings of the icon, (size, bytes).
+pub const PNGS: [(u32, &[u8]); 3] = [
+    (64, include_bytes!("../../../packaging/icons/rustcord-64.png")),
+    (128, include_bytes!("../../../packaging/icons/rustcord-128.png")),
+    (256, include_bytes!("../../../packaging/icons/rustcord-256.png")),
+];
+
+/// Raw RGBA (8 bit, straight alpha) renderings for trays, (size, bytes), smallest first.
+pub const RGBA: [(u32, &[u8]); 6] = [
+    (16, include_bytes!("../../../packaging/icons/rustcord-16.rgba")),
+    (22, include_bytes!("../../../packaging/icons/rustcord-22.rgba")),
+    (24, include_bytes!("../../../packaging/icons/rustcord-24.rgba")),
+    (32, include_bytes!("../../../packaging/icons/rustcord-32.rgba")),
+    (48, include_bytes!("../../../packaging/icons/rustcord-48.rgba")),
+    (64, include_bytes!("../../../packaging/icons/rustcord-64.rgba")),
+];
+
+/// The PNG of exactly `size` pixels, if there is one.
+pub fn png(size: u32) -> Option<&'static [u8]> {
+    PNGS.iter().find(|(s, _)| *s == size).map(|(_, b)| *b)
+}
+
+/// The largest RGBA rendering that fits in `max` pixels (the smallest one if none fits).
+pub fn rgba_fitting(max: u32) -> (u32, &'static [u8]) {
+    RGBA.iter().rev().find(|(s, _)| *s <= max).copied().unwrap_or(RGBA[0])
+}
+
+/// All RGBA renderings as ARGB32 in network byte order (A, R, G, B), for StatusNotifierItem.
+pub fn argb_all() -> Vec<(u32, Vec<u8>)> {
+    RGBA.iter()
+        .map(|(s, px)| {
+            let argb = px.chunks_exact(4).flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
+            (*s, argb)
+        })
+        .collect()
+}
 
 /// ARGB32, network byte order (A, R, G, B per pixel), as the StatusNotifierItem
 /// `IconPixmap` property expects: a filled anti-aliased circle on a transparent background.
@@ -91,6 +131,22 @@ fn adler32(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn embedded_icon_is_complete() {
+        for (s, px) in RGBA {
+            assert_eq!(px.len() as u32, s * s * 4, "rgba {s}");
+        }
+        for (_, b) in PNGS {
+            assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+        }
+        assert_eq!(rgba_fitting(30).0, 24);
+        assert_eq!(rgba_fitting(8).0, 16);
+        assert_eq!(rgba_fitting(1000).0, 64);
+        let (s, argb) = &argb_all()[0];
+        assert_eq!(argb.len() as u32, s * s * 4);
+        assert!(png(128).is_some() && png(100).is_none());
+    }
 
     #[test]
     fn size_and_shape() {

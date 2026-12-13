@@ -234,7 +234,7 @@ fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .join(" ");
     let profile = paths::profile_dir();
-    let png = icon::circle_png(256, [0x58, 0x65, 0xf2]);
+    let png = icon::png(256).unwrap_or_default().to_vec();
 
     let c = |s: &str| CString::new(s.replace('\0', "")).unwrap_or_default();
     let start_url = c(&nav::deep_link_url(settings.branch, deep_link.as_deref()));

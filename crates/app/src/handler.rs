@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
 use rustcord_core::single_instance::Message;
-use rustcord_core::{nav, theme};
+use rustcord_core::{nav, stylus, theme};
 
 use crate::{config, external, settings_window, tray, ui};
 
@@ -25,6 +25,8 @@ pub enum Kind {
     Overlay,
     /// The settings window (a local page, never Discord).
     Settings,
+    /// The Stylus window: the extension's own pages, userstyles.world and `.user.css` files.
+    Stylus,
     /// A browser Chromium opened by itself (session restore after a crash, Ctrl+N, ...).
     /// Closed as soon as it exists: Rustcord creates all of its windows itself.
     Stray,
@@ -35,6 +37,7 @@ pub struct Handler {
     browser_list: Vec<Browser>,
     overlay: Option<Browser>,
     settings: Option<Browser>,
+    stylus: Option<Browser>,
 }
 
 impl Handler {
@@ -51,6 +54,7 @@ impl Handler {
                     browser_list: Vec::new(),
                     overlay: None,
                     settings: None,
+                    stylus: None,
                 }))
             })
             .clone()
@@ -80,6 +84,10 @@ impl Handler {
                 self.settings = Some(browser);
                 return;
             }
+            Kind::Stylus => {
+                self.stylus = Some(browser);
+                return;
+            }
             Kind::Overlay if self.overlay.is_none() => {
                 self.overlay = Some(browser);
                 return;
@@ -100,6 +108,8 @@ impl Handler {
         let mut main_closed = false;
         if self.settings.as_ref().is_some_and(same) {
             self.settings = None;
+        } else if self.stylus.as_ref().is_some_and(same) {
+            self.stylus = None;
         } else if self.overlay.as_ref().is_some_and(same) {
             self.overlay = None;
         } else if let Some(i) = self.browser_list.iter().position(same) {
@@ -121,7 +131,11 @@ impl Handler {
                 }
             }
         }
-        if self.browser_list.is_empty() && self.overlay.is_none() && self.settings.is_none() {
+        if self.browser_list.is_empty()
+            && self.overlay.is_none()
+            && self.settings.is_none()
+            && self.stylus.is_none()
+        {
             quit_message_loop();
         }
     }
@@ -132,6 +146,7 @@ impl Handler {
             .iter()
             .chain(self.overlay.iter())
             .chain(self.settings.iter())
+            .chain(self.stylus.iter())
             .cloned()
             .collect()
     }
@@ -147,6 +162,10 @@ impl Handler {
 
     pub fn settings_browser(&self) -> Option<Browser> {
         self.settings.clone()
+    }
+
+    pub fn stylus_browser(&self) -> Option<Browser> {
+        self.stylus.clone()
     }
 }
 
@@ -250,6 +269,10 @@ pub fn settings_browser() -> Option<Browser> {
     with(Handler::settings_browser).flatten()
 }
 
+pub fn stylus_browser() -> Option<Browser> {
+    with(Handler::stylus_browser).flatten()
+}
+
 /// The theme `<style>` script from the settings file as it is now (the settings window may
 /// have changed themes since startup). `None` when there is nothing to apply, unless `always`
 /// (then an empty style replaces one applied earlier).
@@ -338,6 +361,11 @@ pub fn request_toggle_main() {
 /// Open (or focus) the settings window. Safe to call from any thread.
 pub fn request_settings() {
     ui::run(settings_window::open);
+}
+
+/// Open the Stylus window (theme manager). Safe to call from any thread.
+pub fn request_stylus() {
+    ui::run(|| crate::stylus_window::open(None));
 }
 
 /// Ask the UI thread to close everything and exit. Safe to call from any thread.
@@ -449,6 +477,17 @@ wrap_life_span_handler! {
                 return 1;
             }
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
+            // Stylus pages and userstyle files open in the Stylus window (from Stylus itself,
+            // or a `.user.css` link in Discord).
+            if stylus::window_allows(&url) && (self.kind == Kind::Stylus || stylus::is_user_css(&url)) {
+                let url = url.clone();
+                ui::run(move || crate::stylus_window::open(Some(&url)));
+                return 1;
+            }
+            if self.kind == Kind::Stylus {
+                external::open(&url);
+                return 1;
+            }
             // Discord pop-outs open about:blank or a Discord URL and stay in the app.
             if url.is_empty() || nav::in_app_navigation_allowed(&url) {
                 return 0;
@@ -496,7 +535,22 @@ wrap_request_handler! {
             let url = CefString::from(&request.url()).to_string();
             match self.kind {
                 Kind::Settings => return settings_window::on_navigation(browser.map(|b| b.clone()), &url),
-                Kind::Stray => return 1,
+                Kind::Stray => {
+                    // Stylus opens its editor and other pages with `tabs.create`, which makes a
+                    // browser Rustcord did not create: show the page in the Stylus window.
+                    if url.starts_with(&stylus::page_url("")) {
+                        let url = url.clone();
+                        ui::run(move || crate::stylus_window::open(Some(&url)));
+                    }
+                    return 1;
+                }
+                Kind::Stylus => {
+                    if stylus::window_allows(&url) {
+                        return 0;
+                    }
+                    external::open(&url);
+                    return 1;
+                }
                 _ => {}
             }
             if nav::in_app_navigation_allowed(&url) {
@@ -522,6 +576,11 @@ wrap_request_handler! {
                     }
                 }
                 return 0;
+            }
+            if stylus::is_user_css(&url) {
+                let url = url.clone();
+                ui::run(move || crate::stylus_window::open(Some(&url)));
+                return 1;
             }
             external::open(&url);
             1

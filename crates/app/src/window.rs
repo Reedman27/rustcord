@@ -17,6 +17,7 @@ pub enum Role {
     Popup,
     Settings,
     Overlay,
+    Stylus,
 }
 
 impl Role {
@@ -26,6 +27,7 @@ impl Role {
             Role::Popup => "popup",
             Role::Settings => "settings",
             Role::Overlay => "overlay",
+            Role::Stylus => "stylus",
         }
     }
 }
@@ -48,6 +50,7 @@ wrap_window_delegate! {
                     Size { width: s.width, height: s.height }
                 }
                 (Role::Settings, _) => Size { width: 640, height: 760 },
+                (Role::Stylus, _) => Size { width: 1100, height: 800 },
                 _ => Size { width: 800, height: 600 },
             }
         }
@@ -71,7 +74,11 @@ wrap_window_delegate! {
             };
             let mut view = View::from(browser_view);
             window.add_child_view(Some(&mut view));
-            let title = if self.role == Role::Settings { "Rustcord Settings" } else { "Rustcord" };
+            let title = match self.role {
+                Role::Settings => "Rustcord Settings",
+                Role::Stylus => "Rustcord Themes (Stylus)",
+                _ => "Rustcord",
+            };
             window.set_title(Some(&CefString::from(title)));
             if let Some(mut app_icon) = icon::window_icon() {
                 window.set_window_icon(Some(&mut app_icon));

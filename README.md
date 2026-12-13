@@ -82,7 +82,7 @@ This is an early build. Read "Not done" before relying on it.
 | `discord://` deep links (`rustcord discord://-/channels/...`, `.desktop` MimeType) | `core/nav.rs`, `packaging/` |
 | Settings file with Chromium switch passthrough and background-throttling off | `core/settings.rs` |
 | Theme engine: `themes/*.css`, `quick.css`, accent colour, forced dark or light, injected after page load | `core/theme.rs`, `app/handler.rs` |
-| System tray, CEF build: StatusNotifierItem (`ksni`) **or XEmbed** (wmsystemtray, stalonetray…), exactly one icon; menu Open Rustcord / Open Settings / Show/Hide Main Window / Exit Rustcord; left click opens; close-to-tray only while registered; clear message if no tray | `app/tray.rs`, `app/xembed.rs` |
+| System tray, CEF build: StatusNotifierItem (`ksni`) **or XEmbed** (wmsystemtray, stalonetray…), exactly one icon; menu Open Rustcord / Open Settings / Themes (Stylus) / Show/Hide Main Window / Exit Rustcord; left click opens; close-to-tray only while registered; clear message if no tray | `app/tray.rs`, `app/xembed.rs` |
 | Resizable, maximizable window (fixes a fixed-size window from cef-rs defaults), `WM_CLASS` rustcord/Rustcord, roles main/popup/settings/overlay, window and app icon | `app/window.rs`, `app/icon.rs`, `app/ui.rs` |
 | Settings window, CEF build: same fields and validation as the Qt window and `config set`, one window, ⚙ button, Ctrl+, , tray, `rustcord --settings` | `app/settings_window.rs`, `core/edit.rs` |
 | Game overlay, CEF build: always-on-top compact Discord window, global hotkey (X11), show while a game runs, position and size; not injected into games | `app/overlay.rs`, `app/x11.rs`, `core/overlay.rs` |
@@ -185,6 +185,21 @@ Tray: the CEF build uses a StatusNotifierItem host if there is one (KDE, GNOME w
 waybar…) and otherwise an **XEmbed system tray** such as `wmsystemtray` in the Window Maker dock or
 `stalonetray`. With neither, it prints why and runs without a tray; settings stay reachable as above.
 The settings window shows whether the tray, hotkey and game detection are active.
+
+## Themes with Stylus (CEF build)
+
+Rustcord ships the **Stylus** extension (openstyles/stylus, unmodified, pinned release checked by
+SHA-256 in `scripts/build.sh`), so userstyles work as in a browser:
+
+- Open it from the tray (**Themes (Stylus)**) or Settings → **Themes** → **Open Stylus**: the Stylus
+  manager and editor in their own window.
+- **Find Discord themes** opens userstyles.world in that window; its Install buttons go through
+  Stylus's normal install page. Or paste a `https://…user.css` link into **Install**; `.user.css`
+  links clicked in Discord open there too.
+- Styles apply to the main window and the overlay, and are kept in the Rustcord profile.
+- The Stylus toolbar popup is not available (Rustcord windows have no browser toolbar); use the
+  manager. Other sites opened from the Stylus window go to your normal browser.
+- Off: Settings → Themes → Stylus (restart). Build without it: `RUSTCORD_BUNDLE_STYLUS=0`.
 
 ## Game overlay (CEF build)
 

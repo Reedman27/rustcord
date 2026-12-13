@@ -57,6 +57,32 @@ EOT
     rm -rf "$tmp"
 fi
 
+# Stylus (userstyle manager, GPL-3.0) ships with the build, unpacked and unmodified, and is
+# loaded with --load-extension. Pinned to a release and its SHA-256: it is an extension with
+# access to Discord pages, so an unexpected file is refused. To update, change both values
+# (sha256sum of the new stylus-chrome-mv3-<version>-id.zip). RUSTCORD_BUNDLE_STYLUS=0 skips it.
+STYLUS_VERSION=2.4.19
+STYLUS_SHA256=5fa0e9ea2e499f8afb5da279d4be4c4bf0d6c4d484d8b3be3c7b4ff3341c534b
+if [ "${RUSTCORD_BUNDLE_STYLUS:-1}" != 0 ]; then
+    tmp=$(mktemp -d)
+    url="https://github.com/openstyles/stylus/releases/download/v$STYLUS_VERSION/stylus-chrome-mv3-v$STYLUS_VERSION-id.zip"
+    if curl -sSLf -o "$tmp/stylus.zip" "$url" \
+        && echo "$STYLUS_SHA256  $tmp/stylus.zip" | sha256sum -c --quiet - \
+        && mkdir -p "$out/extensions/stylus" \
+        && unzip -q "$tmp/stylus.zip" -d "$out/extensions/stylus"; then
+        cat > "$out/extensions/stylus/SOURCE.txt" <<EOT
+Stylus $STYLUS_VERSION, unmodified: https://github.com/openstyles/stylus (GPL-3.0-only)
+From $url
+SHA-256 of the zip: $STYLUS_SHA256
+EOT
+        echo "bundled Stylus $STYLUS_VERSION"
+    else
+        rm -rf "$out/extensions/stylus"
+        echo "warning: could not bundle Stylus (download or checksum failed); building without it" >&2
+    fi
+    rm -rf "$tmp"
+fi
+
 # chrome-sandbox only works when setuid root. Without it Chromium falls back to user
 # namespaces if the kernel allows them; if neither works, set "sandbox": false in
 # ~/.config/rustcord/settings.json.

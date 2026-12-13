@@ -46,6 +46,9 @@ pub struct Settings {
     /// userscript build, and `rustcord mods install` installs or updates one per user.
     /// `null` (`rustcord mods disable`) turns it off. Client mods are against Discord's terms.
     pub mod_client: Option<ModClient>,
+    /// Load the bundled Stylus extension (userstyle manager) in the CEF build. Takes effect
+    /// after a restart.
+    pub stylus: bool,
     /// Path to your own build of the selected client (e.g. with userplugins), used
     /// instead of the installed bundle.
     pub mod_script: Option<String>,
@@ -83,6 +86,7 @@ impl Default for Settings {
             accent_color: None,
             color_scheme: None,
             mod_client: Some(ModClient::Equicord),
+            stylus: true,
             mod_script: None,
             rpc: true,
             rpc_detect_games: false,

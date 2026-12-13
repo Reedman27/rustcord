@@ -18,6 +18,7 @@ pub const KEYS: &[&str] = &[
     "rpc",
     "rpc_detect_games",
     "mod_csp_bypass",
+    "stylus",
     "accent_color",
     "color_scheme",
     "overlay.enabled",
@@ -51,6 +52,7 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
         "rpc" => s.rpc = parse_bool(value)?,
         "rpc_detect_games" => s.rpc_detect_games = parse_bool(value)?,
         "mod_csp_bypass" => s.mod_csp_bypass = parse_bool(value)?,
+        "stylus" => s.stylus = parse_bool(value)?,
         "accent_color" => {
             s.accent_color = if value == "none" {
                 None
@@ -279,6 +281,17 @@ pub fn fields(s: &Settings, config_dir: &Path, autostart_on: bool) -> Vec<Field>
         ));
     }
     out
+}
+
+/// The Stylus switch. CEF frontend only (the Qt build cannot load extensions).
+pub fn stylus_field(s: &Settings) -> Field {
+    boolean(
+        "stylus",
+        "Themes",
+        "Stylus (userstyles)",
+        "Load the bundled Stylus extension. Restart to apply.",
+        s.stylus,
+    )
 }
 
 /// The Game Overlay rows. Only the CEF frontend implements the overlay, so only its settings
