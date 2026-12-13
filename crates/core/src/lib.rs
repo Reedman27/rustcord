@@ -8,6 +8,7 @@ pub mod mods;
 pub mod nav;
 pub mod notify;
 pub mod overlay;
+pub mod stylus;
 pub mod paths;
 pub mod rpc;
 pub mod settings;

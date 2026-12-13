@@ -13,6 +13,7 @@ mod mods_cli;
 mod overlay;
 mod renderer;
 mod settings_window;
+mod stylus_window;
 mod tray;
 mod ui;
 mod window;
@@ -130,7 +131,21 @@ fn main() -> ExitCode {
         ..Default::default()
     };
 
-    let mut app = RustcordApp::new(settings.chromium_switches());
+    let mut switches = settings.chromium_switches();
+    // Stylus (bundled by scripts/build.sh), loaded unpacked and unmodified.
+    if settings.stylus {
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(rustcord_core::stylus::bundled_dir));
+        match dir.filter(|d| d.join("manifest.json").is_file()) {
+            Some(d) => {
+                switches.push(("load-extension".into(), Some(d.to_string_lossy().into_owned())));
+                stylus_window::LOADED.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+            None => eprintln!("rustcord: Stylus is not bundled with this build (see scripts/build.sh)"),
+        }
+    }
+    let mut app = RustcordApp::new(switches);
     let ok = initialize(
         Some(args.as_main_args()),
         Some(&cef_settings),

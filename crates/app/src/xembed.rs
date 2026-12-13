@@ -17,6 +17,8 @@ use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 use x11rb::{COPY_DEPTH_FROM_PARENT, CURRENT_TIME};
 
+use rustcord_core::icon;
+
 use crate::tray::{self, ACCENT, ACTIVE, MENU};
 use crate::handler;
 
@@ -266,17 +268,29 @@ impl TrayIcon {
         self.dock()
     }
 
+    /// Draw the application icon (the largest rendering that fits, centred) over the tray's
+    /// background. Pixels are drawn as points grouped by colour; mostly transparent pixels are
+    /// skipped, so the tray background shows through the rounded corners. Assumes a 24-bit
+    /// TrueColor visual, like the menu colours.
     fn draw_icon(&self) -> Res<()> {
         let (w, h) = self.size;
-        let d = w.min(h).saturating_sub(4).max(4);
-        let x = ((w - d) / 2) as i16;
-        let y = ((h - d) / 2) as i16;
+        let (s, px) = icon::rgba_fitting(u32::from(w.min(h)));
+        let ox = (i32::from(w) - s as i32) / 2;
+        let oy = (i32::from(h) - s as i32) / 2;
+        let mut by_colour: std::collections::BTreeMap<u32, Vec<Point>> = Default::default();
+        for (i, p) in px.chunks_exact(4).enumerate() {
+            if p[3] < 128 {
+                continue;
+            }
+            let (x, y) = ((i as u32 % s) as i32 + ox, (i as u32 / s) as i32 + oy);
+            let c = u32::from(p[0]) << 16 | u32::from(p[1]) << 8 | u32::from(p[2]);
+            by_colour.entry(c).or_default().push(Point { x: x as i16, y: y as i16 });
+        }
         self.conn.clear_area(false, self.icon, 0, 0, 0, 0)?;
-        self.conn.poly_fill_arc(
-            self.icon,
-            self.gc,
-            &[Arc { x, y, width: d, height: d, angle1: 0, angle2: 360 * 64 }],
-        )?;
+        for (c, points) in by_colour {
+            self.conn.change_gc(self.gc, &ChangeGCAux::new().foreground(c))?;
+            self.conn.poly_point(CoordMode::ORIGIN, self.icon, self.gc, &points)?;
+        }
         self.conn.flush()?;
         Ok(())
     }

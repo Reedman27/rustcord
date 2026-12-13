@@ -11,8 +11,13 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("png") => {
             let size: u32 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(64);
-            out.write_all(&rustcord_core::icon::circle_png(size, [0x58, 0x65, 0xf2]))
-                .unwrap();
+            // The real icon at 64/128/256, otherwise the old generated circle.
+            match rustcord_core::icon::png(size) {
+                Some(p) => out.write_all(p).unwrap(),
+                None => out
+                    .write_all(&rustcord_core::icon::circle_png(size, [0x58, 0x65, 0xf2]))
+                    .unwrap(),
+            }
         }
         Some("theme-script") => {
             let mut css = String::new();

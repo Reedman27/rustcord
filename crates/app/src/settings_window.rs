@@ -65,6 +65,7 @@ pub fn on_navigation(browser: Option<Browser>, url: &str) -> i32 {
         let result = match key.as_str() {
             "__status" => Ok(()),
             "__open_themes" => open_themes_folder(),
+            "__stylus" => stylus_action(&value),
             "__reload" => {
                 // Re-read the themes folder: build the page again.
                 if let Some(b) = browser.clone() {
@@ -114,6 +115,22 @@ fn apply(key: &str, value: &str) -> Result<(), String> {
     if key.starts_with("theme:") || key == "accent_color" || key == "color_scheme" {
         handler::reapply_theme();
     }
+    Ok(())
+}
+
+/// Buttons of the Stylus part of the Themes section: open the manager, find themes, or install
+/// from a URL (validated: a `.user.css` file or a userstyles.world page).
+fn stylus_action(value: &str) -> Result<(), String> {
+    use rustcord_core::stylus;
+    if !crate::stylus_window::LOADED.load(Ordering::SeqCst) {
+        return Err("Stylus is not loaded: switch it on below and restart Rustcord".into());
+    }
+    let url = match value {
+        "" => None,
+        "find" => Some(stylus::FIND_URL.to_string()),
+        other => Some(stylus::install_url(other)?),
+    };
+    crate::ui::run(move || crate::stylus_window::open(url.as_deref()));
     Ok(())
 }
 
@@ -168,6 +185,7 @@ fn page() -> String {
         .parent()
         .is_some_and(|x| edit::autostart_path(x).exists());
     let mut fields = edit::fields(&s, &dir, autostart_on);
+    fields.push(edit::stylus_field(&s));
     fields.extend(edit::overlay_fields(&s));
     // `</` would end the script element; JSON allows `<\/`.
     let fields = serde_json::to_string(&fields)
@@ -222,6 +240,11 @@ at once. Equicord (on by default) has its own <b>Themes</b> tab in Discord's set
 <br><button onclick="send('__open_themes','')">Open themes folder</button>
 <button onclick="send('__reload','')">Reload list</button>
 <span id="no-themes"> No themes found yet: put a <code>.css</code> file in the folder and press Reload list.</span>
+<br><br><b>Stylus</b> (userstyles, like the browser extension) — also in the tray menu:
+<br><button onclick="send('__stylus','')">Open Stylus</button>
+<button onclick="send('__stylus','find')">Find Discord themes</button>
+<br><input id="stylus-url" type="text" placeholder="https://… .user.css or a userstyles.world page" style="width:70%">
+<button onclick="send('__stylus', document.getElementById('stylus-url').value)">Install</button>
 </div></template>
 <div id="bar">Most settings apply after you restart Rustcord; tray close behaviour, themes and the Game Overlay apply now.</div>
 <script>

@@ -31,7 +31,6 @@ static STATUS: Mutex<&'static str> = Mutex::new("starting");
 
 const WAIT: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
-const ICON_SIZE: i32 = 32;
 pub const ACCENT: [u8; 3] = [0x58, 0x65, 0xf2];
 
 pub fn status() -> &'static str {
@@ -43,9 +42,10 @@ pub fn set_status(s: &'static str) {
 }
 
 /// The tray menu, shared by both protocols.
-pub const MENU: [&str; 4] = [
+pub const MENU: [&str; 5] = [
     "Open Rustcord",
     "Open Settings",
+    "Themes (Stylus)",
     "Show/Hide Main Window",
     "Exit Rustcord",
 ];
@@ -54,8 +54,9 @@ pub fn activate_menu(index: usize) {
     match index {
         0 => handler::request_show(),
         1 => handler::request_settings(),
-        2 => handler::request_toggle_main(),
-        3 => handler::request_quit(),
+        2 => handler::request_stylus(),
+        3 => handler::request_toggle_main(),
+        4 => handler::request_quit(),
         _ => {}
     }
 }
@@ -72,11 +73,11 @@ impl ksni::Tray for RustcordTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        vec![Icon {
-            width: ICON_SIZE,
-            height: ICON_SIZE,
-            data: icon::circle_argb(ICON_SIZE as u32, ACCENT),
-        }]
+        // Every size; the tray host picks the best fit.
+        icon::argb_all()
+            .into_iter()
+            .map(|(s, data)| Icon { width: s as i32, height: s as i32, data })
+            .collect()
     }
 
     // Left click: open (show and raise) the main window.
@@ -93,7 +94,7 @@ impl ksni::Tray for RustcordTray {
             items.push(
                 StandardItem {
                     label: (*label).into(),
-                    icon_name: if i == 3 { "application-exit".into() } else { String::new() },
+                    icon_name: if i == MENU.len() - 1 { "application-exit".into() } else { String::new() },
                     activate: Box::new(move |_| activate_menu(i)),
                     ..Default::default()
                 }

@@ -235,6 +235,29 @@ voice in the main window.
   scheme changes are re-injected into all Discord views at once; page loads read themes from
   `settings.json`, not the startup copy.
 
+## Icon and Stylus (2026-12-13, later)
+
+- **Icon:** `packaging/icons/rustcord.svg`, in ReedBrowser's style (rounded square, white line
+  drawing, light-blue accents; ReedBrowser's own icon is `data/reedbrowser.svg` in its history).
+  PNGs (64/128/256) and raw RGBA (16–64) are rendered from it and compiled in
+  (`core::icon`): window icon, SNI tray (all sizes), XEmbed tray (largest that fits, drawn as
+  points grouped by colour, transparent corners skipped), Qt build. `install.sh` installs the SVG
+  and PNGs, and adds a Window Maker `WMWindowAttributes` icon entry for `rustcord.Rustcord` with
+  `wdwrite` only if there is none. The old generated circle stays in `core::icon` for tools.
+- **Stylus:** `build.sh` unpacks the pinned, checksum-verified `stylus-chrome-mv3-<v>-id.zip` into
+  `dist/rustcord/extensions/stylus`; `main.rs` passes `--load-extension` when `stylus` is on
+  (default) and the files exist. The fixed ID comes from the manifest key. A `Kind::Stylus`
+  window (`stylus_window.rs`, one at a time) may show Stylus pages, userstyles.world and
+  `.user.css` files (`core::stylus::window_allows`); everything else goes to the system browser.
+  Stylus opens pages with `tabs.create`, which creates a browser Rustcord did not make (Stray):
+  its Stylus URL is shown in the Stylus window instead and the stray is closed.
+- Tested (X11, test profile): the extension's service worker runs; Settings → Open Stylus shows the
+  manager; installing `https://userstyles.world/api/style/13759.user.css` from the Install field
+  showed Stylus's install page, Install saved it and its CSS (1969 bytes) appeared in the Discord
+  page; `tabs.create(edit.html)` from Stylus opened the editor in the Stylus window; the window
+  icon carries the new colours; tray active. Not tested: the docked tray icon's look (the dock
+  was covered), the overlay with Stylus styles, a logged-in Discord.
+
 ## Audit (2026-12-13, X11 pass)
 
 Fixed:
