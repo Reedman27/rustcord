@@ -7,30 +7,56 @@ use std::sync::atomic::Ordering;
 use cef::*;
 use rustcord_core::settings::{MIN_HEIGHT, MIN_WIDTH};
 
-use crate::{config, icon, tray};
+use crate::handler::{self, QUITTING};
+use crate::{config, icon, tray, ui};
+
+/// What a top-level window is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Main,
+    Popup,
+    Settings,
+    Overlay,
+}
+
+impl Role {
+    fn wm_role(self) -> &'static str {
+        match self {
+            Role::Main => "main",
+            Role::Popup => "popup",
+            Role::Settings => "settings",
+            Role::Overlay => "overlay",
+        }
+    }
+}
 
 wrap_window_delegate! {
     pub struct RustcordWindowDelegate {
         browser_view: RefCell<Option<BrowserView>>,
         initial_show_state: ShowState,
-        is_main: bool,
+        role: Role,
+        // Initial bounds in screen DIP (overlay only; others use their preferred size).
+        bounds: Option<Rect>,
     }
 
     impl ViewDelegate {
         fn preferred_size(&self, _view: Option<&mut View>) -> Size {
-            if self.is_main {
-                let s = config::window_state();
-                Size { width: s.width, height: s.height }
-            } else {
-                Size { width: 800, height: 600 }
+            match (self.role, self.bounds.clone()) {
+                (_, Some(b)) => Size { width: b.width, height: b.height },
+                (Role::Main, _) => {
+                    let s = config::window_state();
+                    Size { width: s.width, height: s.height }
+                }
+                (Role::Settings, _) => Size { width: 640, height: 760 },
+                _ => Size { width: 800, height: 600 },
             }
         }
 
         fn minimum_size(&self, _view: Option<&mut View>) -> Size {
-            if self.is_main {
-                Size { width: MIN_WIDTH, height: MIN_HEIGHT }
-            } else {
-                Size { width: 320, height: 240 }
+            match self.role {
+                Role::Main => Size { width: MIN_WIDTH, height: MIN_HEIGHT },
+                Role::Overlay => Size { width: 240, height: 240 },
+                _ => Size { width: 320, height: 240 },
             }
         }
     }
@@ -45,13 +71,15 @@ wrap_window_delegate! {
             };
             let mut view = View::from(browser_view);
             window.add_child_view(Some(&mut view));
-            window.set_title(Some(&CefString::from("Rustcord")));
+            let title = if self.role == Role::Settings { "Rustcord Settings" } else { "Rustcord" };
+            window.set_title(Some(&CefString::from(title)));
             if let Some(mut app_icon) = icon::window_icon() {
                 window.set_window_icon(Some(&mut app_icon));
                 window.set_window_app_icon(Some(&mut app_icon));
             }
 
-            if self.is_main {
+            if self.role == Role::Main {
+                add_settings_button(window);
                 let s = config::window_state();
                 if let (Some(x), Some(y)) = (s.x, s.y) {
                     let rect = Rect { x, y, width: s.width, height: s.height };
@@ -71,10 +99,15 @@ wrap_window_delegate! {
             if self.initial_show_state != ShowState::HIDDEN {
                 window.show();
             }
+            // After show: set before the window is mapped, Chromium's X11 backend drops it
+            // and the window manager never sees _NET_WM_STATE_ABOVE.
+            if self.role == Role::Overlay {
+                window.set_always_on_top(1);
+            }
         }
 
         fn on_window_bounds_changed(&self, window: Option<&mut Window>, new_bounds: Option<&Rect>) {
-            if !self.is_main {
+            if self.role != Role::Main {
                 return;
             }
             let (Some(window), Some(b)) = (window, new_bounds) else {
@@ -94,7 +127,7 @@ wrap_window_delegate! {
         }
 
         fn on_window_destroyed(&self, _window: Option<&mut Window>) {
-            if self.is_main {
+            if self.role == Role::Main {
                 config::save_window_state();
             }
             *self.browser_view.borrow_mut() = None;
@@ -103,10 +136,10 @@ wrap_window_delegate! {
         fn can_close(&self, window: Option<&mut Window>) -> i32 {
             // Close-to-tray: hide instead of closing, but only while the tray is really
             // registered and the user did not ask to quit.
-            if self.is_main
-                && config::get().settings.close_to_tray
+            if self.role == Role::Main
+                && tray::CLOSE_TO_TRAY.load(Ordering::SeqCst)
                 && tray::ACTIVE.load(Ordering::SeqCst)
-                && !tray::QUITTING.load(Ordering::SeqCst)
+                && !QUITTING.load(Ordering::SeqCst)
             {
                 if let Some(window) = window {
                     window.hide();
@@ -132,15 +165,42 @@ wrap_window_delegate! {
             properties: Option<&mut LinuxWindowProperties>,
         ) -> i32 {
             let Some(p) = properties else { return 0 };
-            p.wayland_app_id = CefString::from("rustcord");
-            p.wm_class_name = CefString::from("rustcord");
-            p.wm_class_class = CefString::from("Rustcord");
-            p.wm_role_name = CefString::from(if self.is_main { "main" } else { "popup" });
+            // `ui::out_string`, not `CefString::from`: cef-rs writes owned strings back as
+            // empty, which left the window without WM_CLASS.
+            p.wayland_app_id = ui::out_string("rustcord");
+            // The overlay gets its own instance name so window managers can match it alone
+            // (e.g. Window Maker attributes "rustcord-overlay.Rustcord": no title bar).
+            p.wm_class_name = ui::out_string(if self.role == Role::Overlay { "rustcord-overlay" } else { "rustcord" });
+            p.wm_class_class = ui::out_string("Rustcord");
+            p.wm_role_name = ui::out_string(self.role.wm_role());
             1
         }
 
         fn initial_show_state(&self, _window: Option<&mut Window>) -> ShowState {
             self.initial_show_state
+        }
+
+        fn initial_bounds(&self, _window: Option<&mut Window>) -> Rect {
+            self.bounds.clone().unwrap_or_default()
+        }
+
+        // cef-rs defaults these to 0 (C++ CEF defaults them to true). Left at 0, Chromium sets
+        // the X11 min and max size hints to the initial size, so the window manager treats the
+        // window as fixed-size: "maximized" never resized it and edges could not be dragged.
+        fn can_resize(&self, _window: Option<&mut Window>) -> i32 {
+            1
+        }
+
+        fn can_maximize(&self, _window: Option<&mut Window>) -> i32 {
+            (self.role != Role::Overlay) as i32
+        }
+
+        fn can_minimize(&self, _window: Option<&mut Window>) -> i32 {
+            (self.role != Role::Overlay) as i32
+        }
+
+        fn is_frameless(&self, _window: Option<&mut Window>) -> i32 {
+            (self.role == Role::Overlay) as i32
         }
     }
 }
@@ -166,7 +226,8 @@ wrap_browser_view_delegate! {
             let mut delegate = RustcordWindowDelegate::new(
                 RefCell::new(popup_browser_view.cloned()),
                 ShowState::NORMAL,
-                false,
+                Role::Popup,
+                None,
             );
             window_create_top_level(Some(&mut delegate));
             1
@@ -176,5 +237,43 @@ wrap_browser_view_delegate! {
         fn chrome_toolbar_type(&self, _browser_view: Option<&mut BrowserView>) -> ChromeToolbarType {
             ChromeToolbarType::NONE
         }
+    }
+}
+
+wrap_button_delegate! {
+    struct SettingsButtonDelegate {
+        // The macro's unit-struct form is broken in cef 156 (see RustcordBrowserViewDelegate).
+        _unused: bool,
+    }
+
+    impl ViewDelegate {}
+
+    impl ButtonDelegate {
+        fn on_button_pressed(&self, _button: Option<&mut Button>) {
+            handler::request_settings();
+        }
+    }
+}
+
+/// A small native "Rustcord settings" button over the top-left corner of the main window,
+/// where Discord's title bar row has no controls. Native (a CEF Views overlay), so it does not
+/// depend on Discord's page structure and cannot be broken by Discord updates.
+fn add_settings_button(window: &mut Window) {
+    let mut delegate = SettingsButtonDelegate::new(false);
+    let Some(button) = label_button_create(Some(&mut delegate), Some(&CefString::from("\u{2699}")))
+    else {
+        return;
+    };
+    button.set_tooltip_text(Some(&CefString::from("Rustcord settings (Ctrl+,)")));
+    button.set_font_list(Some(&CefString::from("Sans, 15px")));
+    for state in [ButtonState::NORMAL, ButtonState::HOVERED, ButtonState::PRESSED] {
+        button.set_text_color(state, 0xFFB5_BAC1);
+    }
+    button.set_text_color(ButtonState::HOVERED, 0xFFFF_FFFF);
+    let mut view = View::from(&button);
+    if let Some(overlay) = window.add_overlay_view(Some(&mut view), DockingMode::TOP_LEFT, 0) {
+        overlay.set_insets(Some(&Insets { top: 2, left: 14, bottom: 0, right: 0 }));
+        overlay.size_to_preferred_size();
+        overlay.set_visible(1);
     }
 }

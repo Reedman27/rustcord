@@ -1,32 +1,59 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Browser-level handlers: lifecycle, titles, navigation policy, media permissions.
+//! Browser-level handlers: lifecycle, titles, navigation policy, media permissions, plus the
+//! requests other threads make (tray, IPC, hotkey): show, hide, settings, quit.
 
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cef::*;
 use rustcord_core::single_instance::Message;
 use rustcord_core::{nav, theme};
 
-use crate::{config, external};
+use crate::{config, external, settings_window, tray, ui};
 
-static INSTANCE: OnceLock<Weak<Mutex<Handler>>> = OnceLock::new();
+static INSTANCE: OnceLock<Arc<Mutex<Handler>>> = OnceLock::new();
+
+/// Set once the user chose Exit (tray or quit request), so close-to-tray does not intercept.
+pub static QUITTING: AtomicBool = AtomicBool::new(false);
+
+/// What a browser is for. Popups inherit the client, so they inherit the kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The main window and Discord pop-outs.
+    Discord,
+    /// The game overlay window (also Discord).
+    Overlay,
+    /// The settings window (a local page, never Discord).
+    Settings,
+    /// A browser Chromium opened by itself (session restore after a crash, Ctrl+N, ...).
+    /// Closed as soon as it exists: Rustcord creates all of its windows itself.
+    Stray,
+}
 
 pub struct Handler {
+    /// Discord browsers; the first one is the main window.
     browser_list: Vec<Browser>,
+    overlay: Option<Browser>,
+    settings: Option<Browser>,
 }
 
 impl Handler {
     pub fn instance() -> Option<Arc<Mutex<Self>>> {
-        INSTANCE.get().and_then(|w| w.upgrade())
+        INSTANCE.get().cloned()
     }
 
-    pub fn new() -> Arc<Mutex<Self>> {
-        Arc::new_cyclic(|weak| {
-            let _ = INSTANCE.set(weak.clone());
-            Mutex::new(Self {
-                browser_list: Vec::new(),
+    /// The one handler, created on first use. It lives for the whole process: Chromium may ask
+    /// for a client (`default_client`) before `on_context_initialized` runs.
+    pub fn shared() -> Arc<Mutex<Self>> {
+        INSTANCE
+            .get_or_init(|| {
+                Arc::new(Mutex::new(Self {
+                    browser_list: Vec::new(),
+                    overlay: None,
+                    settings: None,
+                }))
             })
-        })
+            .clone()
     }
 
     fn on_title_change(&mut self, browser: Option<&mut Browser>, title: Option<&CefString>) {
@@ -38,145 +65,301 @@ impl Handler {
         }
     }
 
-    fn on_after_created(&mut self, browser: Option<&mut Browser>) {
-        if let Some(browser) = browser.cloned() {
-            // Mod clients load themes/plugin assets from other hosts, which Discord's CSP
-            // blocks; the extensions strip CSP headers, here the main browser bypasses CSP.
-            let cfg = config::get();
-            let needs_bypass = cfg.settings.mod_client.is_some()
-                || theme::needs_csp_bypass(&cfg.config_dir, &cfg.settings.themes);
-            if self.browser_list.is_empty() && needs_bypass {
+    fn on_after_created(&mut self, kind: Kind, browser: Option<&mut Browser>) {
+        let Some(browser) = browser.cloned() else { return };
+        match kind {
+            Kind::Stray => {
+                // Unmanaged windows would also block shutdown until closed by hand.
                 if let Some(host) = browser.host() {
-                    if let Some(mut params) = dictionary_value_create() {
-                        params.set_bool(Some(&CefString::from("enabled")), 1);
-                        host.execute_dev_tools_method(
-                            0,
-                            Some(&CefString::from("Page.setBypassCSP")),
-                            Some(&mut params),
-                        );
-                    }
+                    eprintln!("rustcord: closing a window Chromium opened by itself (session restore or Ctrl+N)");
+                    ui::run(move || host.close_browser(1));
                 }
+                return;
             }
-            self.browser_list.push(browser);
+            Kind::Settings => {
+                self.settings = Some(browser);
+                return;
+            }
+            Kind::Overlay if self.overlay.is_none() => {
+                self.overlay = Some(browser);
+                return;
+            }
+            _ => {}
         }
+        self.browser_list.push(browser);
     }
 
     fn on_before_close(&mut self, browser: Option<&mut Browser>) {
-        let Some(mut browser) = browser.cloned() else {
+        let Some(browser) = browser.cloned() else {
             return;
         };
-        if let Some(i) = self
-            .browser_list
-            .iter()
-            .position(|b| b.is_same(Some(&mut browser)) != 0)
-        {
+        let id = browser.identifier();
+        DEVTOOLS_KEEPALIVE.with(|m| m.borrow_mut().remove(&id));
+        PENDING_NAV.with(|m| m.borrow_mut().remove(&id));
+        let same = |b: &Browser| b.is_same(Some(&mut browser.clone())) != 0;
+        let mut main_closed = false;
+        if self.settings.as_ref().is_some_and(same) {
+            self.settings = None;
+        } else if self.overlay.as_ref().is_some_and(same) {
+            self.overlay = None;
+        } else if let Some(i) = self.browser_list.iter().position(same) {
+            main_closed = i == 0;
             self.browser_list.remove(i);
+        } else {
+            // Not ours (a stray Chromium window): closing it must never end the app, which
+            // could otherwise happen before the main window even exists.
+            return;
         }
-        if self.browser_list.is_empty() {
+        // The main window is gone (not hidden to the tray): Rustcord exits, so close the
+        // pop-outs, the overlay and the settings window too. CEF needs every browser closed
+        // before the message loop ends.
+        if main_closed {
+            QUITTING.store(true, Ordering::SeqCst);
+            for b in self.all() {
+                if let Some(host) = b.host() {
+                    host.close_browser(1);
+                }
+            }
+        }
+        if self.browser_list.is_empty() && self.overlay.is_none() && self.settings.is_none() {
             quit_message_loop();
         }
     }
 
-    /// UI thread only.
-    fn show_main_window(&mut self) {
-        debug_assert_ne!(currently_on(ThreadId::UI), 0);
-        let Some(mut main_browser) = self.browser_list.first().cloned() else {
-            return;
-        };
-        if let Some(browser_view) = browser_view_get_for_browser(Some(&mut main_browser)) {
-            if let Some(window) = browser_view.window() {
-                if window.is_minimized() == 1 {
-                    window.restore();
+    /// Every open browser: Discord windows, overlay, settings.
+    fn all(&self) -> Vec<Browser> {
+        self.browser_list
+            .iter()
+            .chain(self.overlay.iter())
+            .chain(self.settings.iter())
+            .cloned()
+            .collect()
+    }
+
+    pub fn main_window(&self) -> Option<Window> {
+        let mut main = self.browser_list.first().cloned()?;
+        browser_view_get_for_browser(Some(&mut main))?.window()
+    }
+
+    pub fn overlay_browser(&self) -> Option<Browser> {
+        self.overlay.clone()
+    }
+
+    pub fn settings_browser(&self) -> Option<Browser> {
+        self.settings.clone()
+    }
+}
+
+/// Client mods and online themes load styles and assets from other hosts, which Discord's
+/// Content Security Policy blocks; the browser extensions strip the header, here DevTools'
+/// `Page.setBypassCSP` turns it off for Discord views.
+fn needs_csp_bypass() -> bool {
+    let cfg = config::get();
+    cfg.settings.mod_client.is_some() || theme::needs_csp_bypass(&cfg.config_dir, &cfg.settings.themes)
+}
+
+/// Whether the bypass is already enabled for this browser.
+fn bypass_sent(id: i32) -> bool {
+    DEVTOOLS_KEEPALIVE.with(|m| m.borrow().contains_key(&id))
+}
+
+fn bypass_csp_if_needed(browser: &Browser) {
+    if !needs_csp_bypass() {
+        return;
+    }
+    if let (Some(host), Some(params)) = (browser.host(), dictionary_value_create()) {
+        // CEF drops its DevTools session (and the bypass with it) unless an observer is
+        // registered, so keep one per browser until it closes.
+        let id = browser.identifier();
+        DEVTOOLS_KEEPALIVE.with(|m| {
+            m.borrow_mut().entry(id).or_insert_with(|| {
+                let mut observer = KeepAliveObserver::new();
+                host.add_dev_tools_message_observer(Some(&mut observer))
+            });
+        });
+        params.set_bool(Some(&CefString::from("enabled")), 1);
+        let mut params = params;
+        host.execute_dev_tools_method(
+            0,
+            Some(&CefString::from("Page.setBypassCSP")),
+            Some(&mut params),
+        );
+    }
+}
+
+wrap_dev_tools_message_observer! {
+    struct KeepAliveObserver;
+
+    impl DevToolsMessageObserver {
+        fn on_dev_tools_method_result(
+            &self,
+            browser: Option<&mut Browser>,
+            _message_id: i32,
+            success: i32,
+            result: Option<&[u8]>,
+        ) {
+            if success != 1 {
+                let msg = result.map(String::from_utf8_lossy).unwrap_or_default();
+                eprintln!("rustcord: CSP bypass for themes and mods failed: {msg}");
+            }
+            // Start the navigation held back in `on_before_browse` (also on failure).
+            let Some(browser) = browser else { return };
+            if let Some(url) = PENDING_NAV.with(|m| m.borrow_mut().remove(&browser.identifier())) {
+                if let Some(frame) = browser.main_frame() {
+                    frame.load_url(Some(&CefString::from(url.as_str())));
                 }
-                window.show();
-                window.activate();
-                window.bring_to_top();
             }
         }
     }
+}
 
-    /// UI thread only. Close every browser; the last `on_before_close` ends the message loop.
-    fn quit_all(&mut self) {
-        debug_assert_ne!(currently_on(ThreadId::UI), 0);
-        for browser in &self.browser_list {
-            if let Some(host) = browser.host() {
-                host.close_browser(1);
+thread_local! {
+    // UI thread only: the first navigation of a browser, waiting for the CSP bypass.
+    static PENDING_NAV: std::cell::RefCell<std::collections::HashMap<i32, String>> =
+        Default::default();
+    // UI thread only: DevTools observer registrations, by browser identifier.
+    static DEVTOOLS_KEEPALIVE: std::cell::RefCell<std::collections::HashMap<i32, Option<Registration>>> =
+        Default::default();
+}
+
+/// Lock the handler briefly. Never call CEF functions that may call back into the handler
+/// while holding it: take what you need, drop the guard, then act.
+fn with<T>(f: impl FnOnce(&Handler) -> T) -> Option<T> {
+    let inner = Handler::instance()?;
+    let guard = inner.lock().unwrap_or_else(|e| e.into_inner());
+    Some(f(&guard))
+}
+
+pub fn main_window() -> Option<Window> {
+    with(Handler::main_window).flatten()
+}
+
+pub fn overlay_browser() -> Option<Browser> {
+    with(Handler::overlay_browser).flatten()
+}
+
+pub fn settings_browser() -> Option<Browser> {
+    with(Handler::settings_browser).flatten()
+}
+
+/// The theme `<style>` script from the settings file as it is now (the settings window may
+/// have changed themes since startup). `None` when there is nothing to apply, unless `always`
+/// (then an empty style replaces one applied earlier).
+fn theme_script(always: bool) -> Option<CefString> {
+    let dir = &config::get().config_dir;
+    let s: rustcord_core::settings::Settings =
+        rustcord_core::settings::load_or_default(&dir.join("settings.json"));
+    let css = theme::build_css(
+        dir,
+        &s.themes,
+        s.accent_color.as_deref(),
+        s.color_scheme.as_deref(),
+    );
+    (always || !css.is_empty()).then(|| CefString::from(theme::injection_script(&css).as_str()))
+}
+
+/// UI thread. Re-apply themes, accent colour and colour scheme to every Discord view now.
+pub fn reapply_theme() {
+    let Some(script) = theme_script(true) else { return };
+    let browsers = with(|h| {
+        let mut v = h.browser_list.clone();
+        v.extend(h.overlay.clone());
+        v
+    })
+    .unwrap_or_default();
+    for b in browsers {
+        if let Some(frame) = b.main_frame() {
+            let url = CefString::from(&frame.url()).to_string();
+            if nav::is_discord_url(&url) {
+                frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://theme")), 0);
             }
         }
     }
+}
 
-    /// UI thread only. Loads `url` (always a Discord URL built by `nav`) and shows the window.
-    fn open_url(&mut self, url: &str) {
-        debug_assert_ne!(currently_on(ThreadId::UI), 0);
-        if let Some(frame) = self.browser_list.first().and_then(|b| b.main_frame()) {
-            frame.load_url(Some(&CefString::from(url)));
+/// The top-level window that hosts `browser`.
+pub fn window_of(browser: &Browser) -> Option<Window> {
+    let mut b = browser.clone();
+    browser_view_get_for_browser(Some(&mut b))?.window()
+}
+
+/// UI thread. Show, un-minimize and raise the main window.
+pub fn show_main_window() {
+    debug_assert_ne!(currently_on(ThreadId::UI), 0);
+    if let Some(window) = main_window() {
+        if window.is_minimized() == 1 {
+            window.restore();
         }
-        self.show_main_window();
+        window.show();
+        window.activate();
+        window.bring_to_top();
     }
 }
 
 /// Ask the UI thread to show the main window. Safe to call from any thread.
 pub fn request_show() {
-    if let Some(inner) = Handler::instance() {
-        post_task(ThreadId::UI, Some(&mut ShowMainWindow::new(inner)));
-    }
+    ui::run(show_main_window);
+}
+
+/// Show the main window only if it is hidden (used when the tray host goes away, so a window
+/// hidden to the tray never becomes unreachable).
+pub fn request_show_if_hidden() {
+    ui::run(|| {
+        if main_window().is_some_and(|w| w.is_visible() != 1) {
+            show_main_window();
+        }
+    });
+}
+
+/// Tray "Show/Hide Main Window". Hiding needs a working tray (otherwise the window could not
+/// be brought back except by launching Rustcord again), so without one it minimizes.
+pub fn request_toggle_main() {
+    ui::run(|| {
+        let Some(window) = main_window() else { return };
+        let shown = window.is_visible() == 1 && window.is_minimized() != 1;
+        if !shown {
+            show_main_window();
+        } else if tray::ACTIVE.load(Ordering::SeqCst) {
+            window.hide();
+        } else {
+            window.minimize();
+        }
+    });
+}
+
+/// Open (or focus) the settings window. Safe to call from any thread.
+pub fn request_settings() {
+    ui::run(settings_window::open);
 }
 
 /// Ask the UI thread to close everything and exit. Safe to call from any thread.
 pub fn request_quit() {
-    if let Some(inner) = Handler::instance() {
-        post_task(ThreadId::UI, Some(&mut QuitApp::new(inner)));
-    }
+    QUITTING.store(true, Ordering::SeqCst);
+    ui::run(|| {
+        // The last `on_before_close` ends the message loop.
+        for browser in with(Handler::all).unwrap_or_default() {
+            if let Some(host) = browser.host() {
+                host.close_browser(1);
+            }
+        }
+    });
 }
 
 /// Called on the single-instance listener thread when a second launch forwards a request.
 pub fn handle_ipc(msg: Message) {
-    let Some(inner) = Handler::instance() else {
-        return;
-    };
-    let mut task = match msg {
-        Message::Focus | Message::Settings => ShowMainWindow::new(inner),
+    match msg {
+        Message::Focus => request_show(),
+        Message::Settings => request_settings(),
         Message::Open(uri) => {
             let url = nav::deep_link_url(config::get().settings.branch, Some(&uri));
-            OpenUrl::new(inner, url)
-        }
-    };
-    post_task(ThreadId::UI, Some(&mut task));
-}
-
-wrap_task! {
-    struct ShowMainWindow {
-        inner: Arc<Mutex<Handler>>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).show_main_window();
-        }
-    }
-}
-
-wrap_task! {
-    struct QuitApp {
-        inner: Arc<Mutex<Handler>>,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).quit_all();
-        }
-    }
-}
-
-wrap_task! {
-    struct OpenUrl {
-        inner: Arc<Mutex<Handler>>,
-        url: String,
-    }
-
-    impl Task {
-        fn execute(&self) {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).open_url(&self.url);
+            ui::run(move || {
+                // `url` is always a Discord URL built by `nav`.
+                let main = with(|h| h.browser_list.first().cloned()).flatten();
+                if let Some(frame) = main.and_then(|b| b.main_frame()) {
+                    frame.load_url(Some(&CefString::from(url.as_str())));
+                }
+                show_main_window();
+            });
         }
     }
 }
@@ -184,6 +367,7 @@ wrap_task! {
 wrap_client! {
     pub struct RustcordClient {
         inner: Arc<Mutex<Handler>>,
+        kind: Kind,
     }
 
     impl Client {
@@ -192,21 +376,30 @@ wrap_client! {
         }
 
         fn load_handler(&self) -> Option<LoadHandler> {
-            Some(RustcordLoadHandler::new())
+            Some(RustcordLoadHandler::new(self.kind))
         }
 
         fn life_span_handler(&self) -> Option<LifeSpanHandler> {
-            Some(RustcordLifeSpanHandler::new(self.inner.clone()))
+            Some(RustcordLifeSpanHandler::new(self.inner.clone(), self.kind))
         }
 
         fn request_handler(&self) -> Option<RequestHandler> {
-            Some(RustcordRequestHandler::new())
+            Some(RustcordRequestHandler::new(self.kind))
         }
 
         fn permission_handler(&self) -> Option<PermissionHandler> {
             Some(RustcordPermissionHandler::new())
         }
+
+        fn keyboard_handler(&self) -> Option<KeyboardHandler> {
+            Some(RustcordKeyboardHandler::new(self.kind))
+        }
     }
+}
+
+/// A client for a new browser of the given kind, sharing the one handler.
+pub fn client(kind: Kind) -> Client {
+    RustcordClient::new(Handler::shared(), kind)
 }
 
 wrap_display_handler! {
@@ -224,6 +417,7 @@ wrap_display_handler! {
 wrap_life_span_handler! {
     struct RustcordLifeSpanHandler {
         inner: Arc<Mutex<Handler>>,
+        kind: Kind,
     }
 
     impl LifeSpanHandler {
@@ -243,6 +437,9 @@ wrap_life_span_handler! {
             _extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut i32>,
         ) -> i32 {
+            if matches!(self.kind, Kind::Settings | Kind::Stray) {
+                return 1;
+            }
             let url = target_url.map(|u| u.to_string()).unwrap_or_default();
             // Discord pop-outs open about:blank or a Discord URL and stay in the app.
             if url.is_empty() || nav::in_app_navigation_allowed(&url) {
@@ -254,7 +451,7 @@ wrap_life_span_handler! {
         }
 
         fn on_after_created(&self, browser: Option<&mut Browser>) {
-            self.inner.lock().unwrap_or_else(|e| e.into_inner()).on_after_created(browser);
+            self.inner.lock().unwrap_or_else(|e| e.into_inner()).on_after_created(self.kind, browser);
         }
 
         // Let the close proceed; the window delegate's can_close drives the browser close.
@@ -269,13 +466,16 @@ wrap_life_span_handler! {
 }
 
 wrap_request_handler! {
-    struct RustcordRequestHandler;
+    struct RustcordRequestHandler {
+        kind: Kind,
+    }
 
     impl RequestHandler {
-        /// Navigation guard: the main frame may only go to Discord hosts.
+        /// Navigation guard: Discord windows may only go to Discord hosts; the settings
+        /// window only shows its own page and reports changes through cancelled navigations.
         fn on_before_browse(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _user_gesture: i32,
@@ -286,7 +486,23 @@ wrap_request_handler! {
                 return 0;
             }
             let url = CefString::from(&request.url()).to_string();
+            match self.kind {
+                Kind::Settings => return settings_window::on_navigation(browser.map(|b| b.clone()), &url),
+                Kind::Stray => return 1,
+                _ => {}
+            }
             if nav::in_app_navigation_allowed(&url) {
+                // Chromium reads the CSP bypass when a navigation starts, and the first one
+                // starts before the browser exists. Hold it back once, enable the bypass,
+                // then start it again.
+                if let Some(browser) = browser {
+                    if needs_csp_bypass() && !bypass_sent(browser.identifier()) {
+                        // Restarted by the observer once DevTools confirms the bypass.
+                        PENDING_NAV.with(|m| m.borrow_mut().insert(browser.identifier(), url));
+                        bypass_csp_if_needed(browser);
+                        return 1;
+                    }
+                }
                 return 0;
             }
             external::open(&url);
@@ -320,8 +536,45 @@ wrap_permission_handler! {
     }
 }
 
+/// Chromium's VKEY_OEM_COMMA and EVENTFLAG_* bits.
+const VKEY_OEM_COMMA: i32 = 0xBC;
+const FLAG_SHIFT: u32 = 1 << 1;
+const FLAG_CONTROL: u32 = 1 << 2;
+const FLAG_ALT: u32 = 1 << 3;
+
+wrap_keyboard_handler! {
+    struct RustcordKeyboardHandler {
+        kind: Kind,
+    }
+
+    impl KeyboardHandler {
+        /// Ctrl+, opens Rustcord's settings (same shortcut as the Qt build).
+        fn on_pre_key_event(
+            &self,
+            _browser: Option<&mut Browser>,
+            event: Option<&KeyEvent>,
+            _os_event: Option<&mut sys::XEvent>,
+            _is_keyboard_shortcut: Option<&mut i32>,
+        ) -> i32 {
+            let Some(e) = event else { return 0 };
+            let ctrl_only = e.modifiers & (FLAG_CONTROL | FLAG_SHIFT | FLAG_ALT) == FLAG_CONTROL;
+            if self.kind != Kind::Settings
+                && e.type_ == KeyEventType::RAWKEYDOWN
+                && ctrl_only
+                && e.windows_key_code == VKEY_OEM_COMMA
+            {
+                request_settings();
+                return 1;
+            }
+            0
+        }
+    }
+}
+
 wrap_load_handler! {
-    struct RustcordLoadHandler;
+    struct RustcordLoadHandler {
+        kind: Kind,
+    }
 
     impl LoadHandler {
         /// Install the user's theme CSS once each Discord main-frame page has loaded.
@@ -332,25 +585,19 @@ wrap_load_handler! {
             _http_status_code: i32,
         ) {
             let Some(frame) = frame else { return };
-            if frame.is_main() != 1 {
+            if self.kind == Kind::Settings || frame.is_main() != 1 {
                 return;
+            }
+            if self.kind == Kind::Overlay {
+                crate::overlay::on_loaded();
             }
             let url = CefString::from(&frame.url()).to_string();
             if !nav::is_discord_url(&url) {
                 return;
             }
-            let cfg = config::get();
-            let css = theme::build_css(
-                &cfg.config_dir,
-                &cfg.settings.themes,
-                cfg.settings.accent_color.as_deref(),
-                cfg.settings.color_scheme.as_deref(),
-            );
-            if css.is_empty() {
-                return;
+            if let Some(script) = theme_script(false) {
+                frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://theme")), 0);
             }
-            let script = CefString::from(theme::injection_script(&css).as_str());
-            frame.execute_java_script(Some(&script), Some(&CefString::from("rustcord://theme")), 0);
         }
     }
 }

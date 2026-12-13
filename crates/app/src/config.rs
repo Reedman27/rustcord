@@ -12,6 +12,8 @@ pub struct Config {
     pub config_dir: PathBuf,
     /// First URL to load (landing page or a deep link).
     pub start_url: String,
+    /// Launched with `--settings`: open the settings window at startup.
+    pub open_settings: bool,
 }
 
 static CONFIG: OnceLock<Config> = OnceLock::new();

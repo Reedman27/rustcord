@@ -1,6 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Rustcord
+GenericName=Discord client
 Comment=Rust desktop client for the official Discord web app
 Exec=rustcord %u
 Icon=rustcord
@@ -8,3 +9,9 @@ Terminal=false
 Categories=Network;InstantMessaging;Chat;
 MimeType=x-scheme-handler/discord;
 StartupWMClass=rustcord
+StartupNotify=true
+Actions=settings;
+
+[Desktop Action settings]
+Name=Settings
+Exec=rustcord --settings

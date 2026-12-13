@@ -30,7 +30,8 @@ pub struct Settings {
     pub sandbox: bool,
     /// Extra Chromium switches, `name` or `name=value`, without leading dashes.
     pub extra_switches: Vec<String>,
-    /// Show a system tray icon (StatusNotifierItem) when a tray host is available.
+    /// Show a system tray icon when a tray host is available (StatusNotifierItem, or an
+    /// XEmbed system tray such as wmsystemtray or stalonetray in the CEF build).
     pub tray: bool,
     /// Closing the window hides it to the tray instead of quitting. Only takes effect
     /// while the tray is actually registered, so the app can never become unreachable.
@@ -41,8 +42,9 @@ pub struct Settings {
     pub accent_color: Option<String>,
     /// Force `dark` or `light` color-scheme; `None` follows Discord.
     pub color_scheme: Option<String>,
-    /// Opt-in: load Vencord or Equicord (installed with `rustcord mods install`).
-    /// Off by default; modifying the Discord client is against Discord's terms.
+    /// Load Vencord or Equicord. Equicord by default: `scripts/build.sh` bundles its official
+    /// userscript build, and `rustcord mods install` installs or updates one per user.
+    /// `null` (`rustcord mods disable`) turns it off. Client mods are against Discord's terms.
     pub mod_client: Option<ModClient>,
     /// Path to your own build of the selected client (e.g. with userplugins), used
     /// instead of the installed bundle.
@@ -63,6 +65,8 @@ pub struct Settings {
     pub mod_csp_bypass: bool,
     /// Which servers may notify, and unread badges (Qt frontend).
     pub notifications: NotifySettings,
+    /// Game overlay (CEF frontend): a desktop overlay window, see `overlay.rs`.
+    pub overlay: crate::overlay::OverlaySettings,
 }
 
 impl Default for Settings {
@@ -78,13 +82,14 @@ impl Default for Settings {
             themes: Vec::new(),
             accent_color: None,
             color_scheme: None,
-            mod_client: None,
+            mod_client: Some(ModClient::Equicord),
             mod_script: None,
             rpc: true,
             rpc_detect_games: false,
             rpc_browser_origins: Vec::new(),
             mod_csp_bypass: true,
             notifications: NotifySettings::default(),
+            overlay: crate::overlay::OverlaySettings::default(),
         }
     }
 }

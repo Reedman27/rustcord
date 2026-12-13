@@ -12,7 +12,7 @@ const USAGE: &str = "usage:
   rustcord mods status
   rustcord mods install <vencord|equicord>   download and record the official userscript build
   rustcord mods update  <vencord|equicord>   same as install (replaces the bundle)
-  rustcord mods enable  <vencord|equicord>   load it at startup (off by default)
+  rustcord mods enable  <vencord|equicord>   load it at startup (Equicord is the default)
   rustcord mods disable
   rustcord mods path <file.js|none>          use your own build (userplugins) instead of the installed one";
 
@@ -25,6 +25,11 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
     Ok(buf)
+}
+
+/// Directory of the executable, where `scripts/build.sh` puts `mods/<client>/`.
+fn bundled_dir() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok()?.parent().map(|p| p.to_path_buf())
 }
 
 fn client_arg(args: &[String]) -> Option<ModClient> {
@@ -55,6 +60,9 @@ pub fn run(args: &[String]) -> ExitCode {
                         m.size,
                         m.sha256
                     ),
+                    None if bundled_dir().is_some_and(|b| mods::manifest(&b, c).is_some()) => {
+                        println!("{}: bundled with this build (`mods install` replaces it per user)", c.name())
+                    }
                     None => println!("{}: not installed", c.name()),
                 }
             }
