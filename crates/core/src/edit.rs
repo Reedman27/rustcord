@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-//! Editing settings from the command line (there is no settings window), plus the XDG
+//! Editing settings (command line and both settings windows), plus the XDG
 //! autostart entry. Pure logic, no CEF or Qt.
 
 use std::fs;
@@ -20,6 +20,12 @@ pub const KEYS: &[&str] = &[
     "mod_csp_bypass",
     "accent_color",
     "color_scheme",
+    "overlay.enabled",
+    "overlay.hotkey",
+    "overlay.show_with_game",
+    "overlay.position",
+    "overlay.width",
+    "overlay.height",
 ];
 
 pub fn parse_bool(v: &str) -> Result<bool, String> {
@@ -61,7 +67,12 @@ pub fn set_key(s: &mut Settings, key: &str, value: &str) -> Result<(), String> {
                 _ => return Err("color_scheme must be dark, light or none".into()),
             }
         }
-        _ => return Err(format!("unknown key `{key}`; known: {}", KEYS.join(", "))),
+        _ => {
+            if let Some(k) = key.strip_prefix("overlay.") {
+                return crate::overlay::set(&mut s.overlay, k, value);
+            }
+            return Err(format!("unknown key `{key}`; known: {}", KEYS.join(", ")));
+        }
     }
     Ok(())
 }
@@ -268,6 +279,54 @@ pub fn fields(s: &Settings, config_dir: &Path, autostart_on: bool) -> Vec<Field>
         ));
     }
     out
+}
+
+/// The Game Overlay rows. Only the CEF frontend implements the overlay, so only its settings
+/// window shows them (the Qt window would otherwise show switches that do nothing).
+pub fn overlay_fields(s: &Settings) -> Vec<Field> {
+    let o = &s.overlay;
+    let text = |key: &str, label: &str, help: &'static str, value: String| Field {
+        key: key.into(),
+        group: "Game Overlay",
+        label: label.into(),
+        help,
+        kind: "text",
+        options: vec![],
+        value,
+    };
+    vec![
+        boolean(
+            "overlay.enabled",
+            "Game Overlay",
+            "Enable the overlay",
+            "A small always-on-top Discord window. Not injected into games.",
+            o.enabled,
+        ),
+        text(
+            "overlay.hotkey",
+            "Show/hide hotkey",
+            "Global, X11 only. E.g. Ctrl+Shift+O, Super+F9; `none` to disable.",
+            if o.hotkey.is_empty() { "none".into() } else { o.hotkey.clone() },
+        ),
+        boolean(
+            "overlay.show_with_game",
+            "Game Overlay",
+            "Show while a game runs",
+            "Shows when a known game starts, hides when it exits. Needs `rustcord rpc update-games`.",
+            o.show_with_game,
+        ),
+        Field {
+            key: "overlay.position".into(),
+            group: "Game Overlay",
+            label: "Position".into(),
+            help: "Corner of the screen the main window is on.",
+            kind: "choice",
+            options: crate::overlay::Corner::ALL.iter().map(|c| c.to_string()).collect(),
+            value: o.position.name().into(),
+        },
+        text("overlay.width", "Width", "Pixels (240-4096).", o.width.to_string()),
+        text("overlay.height", "Height", "Pixels (240-4096).", o.height.to_string()),
+    ]
 }
 
 /// Apply one settings-window change. Handles `autostart`, `theme:<name>` and every key

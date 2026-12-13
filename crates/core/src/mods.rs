@@ -158,6 +158,43 @@ pub fn load_script(data_dir: &Path, c: ModClient, custom: Option<&Path>) -> Resu
     String::from_utf8(bytes).map_err(|_| "bundle is not UTF-8".into())
 }
 
+/// Where to load `c` from: the user's own install (`rustcord mods install`) wins, then the
+/// copy `scripts/build.sh` bundles next to the executable (`<exe dir>/mods/<client>/`), which
+/// has the same layout and manifest. With neither, the user's directory (for its error message).
+pub fn source_dir<'a>(data_dir: &'a Path, bundled: Option<&'a Path>, c: ModClient) -> &'a Path {
+    if manifest(data_dir, c).is_none() {
+        if let Some(b) = bundled.filter(|b| manifest(b, c).is_some()) {
+            return b;
+        }
+    }
+    data_dir
+}
+
+/// The official userscript builds leave out theme and QuickCSS loading (upstream expects a
+/// browser extension such as Stylus to do it), so the Themes tab would save settings that
+/// never apply. This does what the desktop builds do, from the client's public settings:
+/// enabled online theme links (with their light/dark activation mode), uploaded local
+/// themes (`VencordNative.themes`) and QuickCSS, re-checked once a second for changes.
+pub const THEME_SHIM: &str = r#"(function(){
+var V=window.Vencord,N=window.VencordNative;if(!V||!V.Settings||!N)return;
+function box(id){var e=document.getElementById(id);if(!e){e=document.createElement('style');e.id=id;
+(document.querySelector('vencord-user-styles')||document.head||document.documentElement).appendChild(e);}return e;}
+function mode(){var c=document.documentElement.classList;return c.contains('theme-light')?'light':'dark';}
+function on(x){var m=(V.Settings.themeActivationModes||{})[x]||'always';return m==='always'||m===mode();}
+var last='',busy=false;
+async function themes(){var S=V.Settings,links=(S.enabledThemeLinks||[]).filter(on),files=(S.enabledThemes||[]).filter(on);
+var css=links.map(function(l){var m=/^@(light|dark) (.*)/.exec(l);return '@import url('+JSON.stringify((m?m[2]:l).trim())+');';});
+for(var i=0;i<files.length;i++){try{var t=N.themes&&await N.themes.getThemeData(files[i]);if(t)css.push(t);}catch(e){}}
+box('rustcord-vc-themes').textContent=css.join('\n');}
+async function quick(){var e=box('rustcord-vc-quickcss');e.disabled=!V.Settings.useQuickCss;
+if(V.Settings.useQuickCss&&N.quickCss)e.textContent=await N.quickCss.get();}
+async function tick(){if(busy)return;var S=V.Settings,k=JSON.stringify([S.enabledThemeLinks,S.enabledThemes,S.themeActivationModes,S.useQuickCss,mode()]);
+if(k===last)return;last=k;busy=true;try{await themes();await quick();}catch(e){}busy=false;}
+function start(){tick();setInterval(tick,1000);
+if(N.quickCss&&N.quickCss.addChangeListener)N.quickCss.addChangeListener(function(t){var e=box('rustcord-vc-quickcss');e.textContent=t;e.disabled=!V.Settings.useQuickCss;});}
+if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+})();"#;
+
 /// Wrap a userscript build for evaluation at document start in the page's main world.
 /// `GM_xmlhttpRequest` is a `fetch` shim (subject to CORS), which covers the requests
 /// the clients make to hosts that allow cross-origin access.
@@ -171,7 +208,7 @@ fetch(o.url,{{method:o.method||'GET',headers:o.headers,body:o.data,signal:c.sign
 var h=[];r.headers.forEach(function(v,k){{h.push(k+': '+v)}});\
 if(o.onload)o.onload({{status:r.status,statusText:r.statusText,response:b,responseText:typeof b==='string'?b:'',finalUrl:r.url,responseHeaders:h.join('\\r\\n')}});}});}})\
 .catch(function(e){{if(o.onerror)o.onerror(e)}});\
-return {{abort:function(){{c.abort()}}}};}}\n{src}\n}})();"
+return {{abort:function(){{c.abort()}}}};}}\n{src}\n;{THEME_SHIM}\n}})();"
     )
 }
 
@@ -186,6 +223,24 @@ mod tests {
         d
     }
     const GOOD: &[u8] = b"// ==UserScript==\nunsafeWindow.Vencord={};";
+
+    #[test]
+    fn wrapped_script_applies_themes() {
+        let w = wrap_script("unsafeWindow.Vencord={};");
+        assert!(w.contains("unsafeWindow.Vencord={};"));
+        assert!(w.find("unsafeWindow.Vencord").unwrap() < w.find("rustcord-vc-themes").unwrap());
+    }
+
+    #[test]
+    fn bundled_copy_is_a_fallback() {
+        let user = tmp("user");
+        let bundled = tmp("bundled");
+        assert_eq!(source_dir(&user, Some(&bundled), ModClient::Vencord), user.as_path());
+        install(&bundled, ModClient::Vencord, GOOD, "u").unwrap();
+        assert_eq!(source_dir(&user, Some(&bundled), ModClient::Vencord), bundled.as_path());
+        install(&user, ModClient::Vencord, GOOD, "u").unwrap();
+        assert_eq!(source_dir(&user, Some(&bundled), ModClient::Vencord), user.as_path());
+    }
 
     #[test]
     fn parse_names() {

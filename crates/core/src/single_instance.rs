@@ -19,7 +19,7 @@ pub enum Message {
     Focus,
     /// Navigate to a `discord://` deep link and bring the window to the front.
     Open(String),
-    /// Open the settings window (Qt frontend; the CEF build just focuses).
+    /// Open the settings window (both frontends).
     Settings,
 }
 

@@ -76,12 +76,15 @@ wrap_render_process_handler! {
             };
             // Synchronous eval inside the new context, so it is guaranteed to run before
             // any page script (execute_java_script gives no such ordering promise).
+            // CEF requires both out-parameters: with no `retval` slot it returns failure
+            // without running anything (and without an exception).
+            let mut retval = None;
             let mut exception = None;
             let ok = context.eval(
                 Some(&CefString::from(script.as_str())),
                 Some(&CefString::from("rustcord://mod")),
                 1,
-                None,
+                Some(&mut retval),
                 Some(&mut exception),
             );
             if ok != 1 {

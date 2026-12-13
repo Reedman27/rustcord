@@ -6,8 +6,8 @@ use std::cell::RefCell;
 use cef::*;
 
 use crate::config;
-use crate::handler::{Handler, RustcordClient};
-use crate::window::{RustcordBrowserViewDelegate, RustcordWindowDelegate};
+use crate::handler::{Handler, Kind, RustcordClient};
+use crate::window::{Role, RustcordBrowserViewDelegate, RustcordWindowDelegate};
 
 wrap_app! {
     pub struct RustcordApp {
@@ -27,6 +27,9 @@ wrap_app! {
             if !is_browser {
                 return;
             }
+            // No "Restore pages?" bubble in the Discord window after a crash. Windows Chromium
+            // restores on its own are closed by `default_client` below.
+            command_line.append_switch(Some(&CefString::from("hide-crash-restore-bubble")));
             for (name, value) in &self.switches {
                 let name = CefString::from(name.as_str());
                 match value {
@@ -48,14 +51,25 @@ wrap_browser_process_handler! {
     }
 
     impl BrowserProcessHandler {
+        /// Browsers Chromium creates by itself (session restore after a crash or kill, Ctrl+N,
+        /// "open in new window") get this client, which closes them at once. Without it they
+        /// were plain Chromium windows with an address bar and no navigation guard, and CEF
+        /// refused to exit until they were closed by hand.
+        fn default_client(&self) -> Option<Client> {
+            Some(crate::handler::client(Kind::Stray))
+        }
+
         fn on_context_initialized(&self) {
             debug_assert_ne!(currently_on(ThreadId::UI), 0);
             let cfg = config::get();
 
-            *self.client.borrow_mut() = Some(RustcordClient::new(Handler::new()));
+            *self.client.borrow_mut() = Some(RustcordClient::new(Handler::shared(), Kind::Discord));
             if cfg.settings.tray {
-                crate::tray::start();
+                crate::tray::start(cfg.settings.close_to_tray);
+            } else {
+                crate::tray::set_status("off (disabled in settings)");
             }
+            crate::overlay::start(cfg.settings.overlay.clone());
 
             let url = CefString::from(cfg.start_url.as_str());
             let browser_settings = BrowserSettings::default();
@@ -77,18 +91,26 @@ wrap_browser_process_handler! {
                 ShowState::NORMAL
             };
             let mut window_delegate =
-                RustcordWindowDelegate::new(RefCell::new(browser_view), show_state, true);
+                RustcordWindowDelegate::new(RefCell::new(browser_view), show_state, Role::Main, None);
             window_create_top_level(Some(&mut window_delegate));
+            if cfg.open_settings {
+                crate::handler::request_settings();
+            }
         }
     }
 }
 
 /// If a mod client is enabled, read and verify its bundle and pass it to the renderer.
-fn mod_extra_info(cfg: &config::Config) -> Option<DictionaryValue> {
+pub fn mod_extra_info(cfg: &config::Config) -> Option<DictionaryValue> {
     use rustcord_core::{mods, paths};
     let client = cfg.settings.mod_client?;
     let custom = cfg.settings.mod_script.as_deref().map(std::path::Path::new);
-    match mods::load_script(&paths::data_dir(), client, custom) {
+    let data = paths::data_dir();
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let from = mods::source_dir(&data, bundled.as_deref(), client);
+    match mods::load_script(from, client, custom) {
         Ok(src) => {
             let dict = dictionary_value_create()?;
             let wrapped = mods::wrap_script(&src);

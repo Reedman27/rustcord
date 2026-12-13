@@ -17,6 +17,7 @@ sign in to discord.com in the embedded browser like in any browser.
 |---|---|
 | **Build it** | [CEF build](#build) · [Qt WebEngine build for musl / Chimera](#chimera-linux-and-other-musl-systems-native-qt-webengine-build) |
 | **Install it** | Packaged (Qt frontend) in [reedman-overlay](https://github.com/Reedman27/reedman-overlay) for Chimera, Arch, Fedora, openSUSE and Gentoo |
+| **Use it** | [Launch and open settings](#launching-rustcord-and-opening-settings) · [Game overlay](#game-overlay-cef-build) · [Desktop integration details](docs/desktop-integration.md) |
 | **Know the limits** | [Status](#status) · [Not done (honest list)](#not-done-honest-list) · [Layout](#layout) |
 
 ---
@@ -50,10 +51,16 @@ This is an early build. Read "Not done" before relying on it.
   screenshot only on Qt 6.4 / xcb.
 - `scripts/install-qt.sh` installs the binary, desktop entry and icon into a temp prefix.
 
+- **CEF build, desktop integration (2026-12-13, Fedora 45, X11, Window Maker 0.96)**: built, launched
+  and driven with an isolated profile. Maximize fills the monitor and restores; `WM_CLASS`, roles and
+  icon set; the tray docks into `wmsystemtray` (XEmbed) and its menu works; the settings window opens
+  from the gear button, Ctrl+, , the tray, the desktop action and `--settings`, and saves; the game
+  overlay shows over windows and keeps focus on the game; Exit shuts down cleanly. Details and what
+  was *not* covered: [docs/desktop-integration.md](docs/desktop-integration.md#testing-done-2026-12-13-fedora-45-x11-window-maker-096).
+
 ### Not verified (never run)
-- The **CEF** application (`rustcord`) has not been linked or launched; its sandbox could not run
-  Chromium. Login, text chat, voice, camera, navigation guard in a live page, window-state
-  restore, deep links: nothing seen working. The first run on your machine is the real test.
+- The **CEF** application's Discord features: login, text chat, voice, camera and deep links were
+  not exercised here (no account used in testing; the login page loads).
 - Neither frontend has been run against the real discord.com (no account or access here), so
   login, voice, video and screenshare are unconfirmed on both.
 - Qt: tray, pop-out windows, the screen-share picker (compiled only on Qt 6.7+; I had 6.4) and
@@ -75,9 +82,13 @@ This is an early build. Read "Not done" before relying on it.
 | `discord://` deep links (`rustcord discord://-/channels/...`, `.desktop` MimeType) | `core/nav.rs`, `packaging/` |
 | Settings file with Chromium switch passthrough and background-throttling off | `core/settings.rs` |
 | Theme engine: `themes/*.css`, `quick.css`, accent colour, forced dark or light, injected after page load | `core/theme.rs`, `app/handler.rs` |
-| System tray (StatusNotifierItem via `ksni`): retries up to 30 s for a tray host, Show and Quit menu, left click shows the window, optional close-to-tray that only applies while the tray is registered | `app/tray.rs`, `core/tray_icon.rs` |
-| Window class (`WM_CLASS` rustcord/Rustcord, role main/popup), window and app icon, minimum size | `app/window.rs`, `app/icon.rs` |
-| `rustcord config show/set`, `themes list/enable/disable`, `autostart enable/disable` (CLI, since there is no settings window) | `core/edit.rs`, `app/mods_cli.rs` |
+| System tray, CEF build: StatusNotifierItem (`ksni`) **or XEmbed** (wmsystemtray, stalonetray…), exactly one icon; menu Open Rustcord / Open Settings / Show/Hide Main Window / Exit Rustcord; left click opens; close-to-tray only while registered; clear message if no tray | `app/tray.rs`, `app/xembed.rs` |
+| Resizable, maximizable window (fixes a fixed-size window from cef-rs defaults), `WM_CLASS` rustcord/Rustcord, roles main/popup/settings/overlay, window and app icon | `app/window.rs`, `app/icon.rs`, `app/ui.rs` |
+| Settings window, CEF build: same fields and validation as the Qt window and `config set`, one window, ⚙ button, Ctrl+, , tray, `rustcord --settings` | `app/settings_window.rs`, `core/edit.rs` |
+| Game overlay, CEF build: always-on-top compact Discord window, global hotkey (X11), show while a game runs, position and size; not injected into games | `app/overlay.rs`, `app/x11.rs`, `core/overlay.rs` |
+| Windows Chromium opens by itself (session restore after a crash, Ctrl+N) are closed at once | `app/browser_process.rs`, `app/handler.rs` |
+| Install script with desktop entry (Settings action) and icon | `scripts/install.sh`, `packaging/rustcord.desktop` |
+| `rustcord config show/set`, `themes list/enable/disable`, `autostart enable/disable` | `core/edit.rs`, `app/mods_cli.rs` |
 | Qt frontend: window, tray (SNI or XEmbed), downloads, D-Bus notifications, CSP bypass for online themes, pop-outs | `crates/qt/` |
 | Selective notifications and unread badges (Qt build): per-server allow/block list, DMs switch, freedesktop notification daemon or XDG portal, tray-icon count, launcher badge | `core/notify.rs`, `crates/qt/src/notify.rs` |
 | Settings window (Qt build): switches, choices, accent colour, themes, autostart; each change is validated and saved by the same code as `config set`. Open with the tray menu, Ctrl+, or `rustcord-qt --settings` | `core/edit.rs`, `qt/src/shim.cpp` |
@@ -96,6 +107,13 @@ cargo test -p rustcord-core          # no CEF needed
 cargo clippy --workspace --features rustcord/dox -- -D warnings   # type-check without CEF
 ./scripts/build.sh                   # full build into dist/rustcord (downloads CEF once)
 dist/rustcord/rustcord
+```
+
+Install it (binary, desktop entry with a **Settings** action, icon) so menus, the dock and a terminal
+all start the same thing:
+
+```sh
+./scripts/install.sh                 # into ~/.local; ./scripts/install.sh --uninstall removes it
 ```
 
 `build.sh` keeps the CEF download in `~/.cache/rustcord/cef` (override with `CEF_PATH`) and
@@ -121,13 +139,15 @@ or set `"sandbox": false` in `~/.config/rustcord/settings.json`.
   "themes": [],
   "accent_color": null,
   "color_scheme": null,
-  "mod_client": null,
+  "mod_client": "equicord",
   "mod_script": null,
   "rpc": true,
   "rpc_detect_games": false,
   "rpc_browser_origins": [],
   "mod_csp_bypass": true,
-  "notifications": { "mode": "off", "servers": [], "dms": true, "backend": "auto", "badge": true }
+  "notifications": { "mode": "off", "servers": [], "dms": true, "backend": "auto", "badge": true },
+  "overlay": { "enabled": true, "hotkey": "Ctrl+Shift+O", "show_with_game": true,
+               "position": "top-right", "width": 420, "height": 600 }
 }
 ```
 
@@ -140,15 +160,50 @@ or set `"sandbox": false` in `~/.config/rustcord/settings.json`.
 | `extra_switches` | Extra Chromium switches, `name` or `name=value`, without leading dashes |
 | `tray`, `close_to_tray` | Tray icon; closing hides to the tray (only while a tray is actually registered) |
 | `themes`, `accent_color`, `color_scheme` | See below; `color_scheme` forces `dark` or `light` |
-| `mod_client`, `mod_script` | Vencord/Equicord, see [below](#vencord--equicord-opt-in-off-by-default) |
+| `mod_client`, `mod_script` | Vencord/Equicord (`equicord` by default), see [below](#vencord--equicord-equicord-on-by-default) |
 | `rpc`, `rpc_detect_games`, `rpc_browser_origins` | Rich Presence, see [below](#rich-presence-rpc) |
 | `mod_csp_bypass` | Qt only: open the loopback DevTools port that lets online themes bypass Discord's CSP |
 | `notifications` | Qt only, see [Selective notifications](#selective-notifications-qt-build) |
+| `overlay` | CEF only, see [Game overlay](#game-overlay-cef-build) |
 
 `rustcord config set <key> <value>` changes `branch`, `start_minimized`,
 `disable_background_throttling`, `sandbox`, `tray`, `close_to_tray`, `rpc`,
-`rpc_detect_games`, `mod_csp_bypass`, `accent_color` and `color_scheme` (`none`
-clears the last two); `rustcord config show` prints the whole file.
+`rpc_detect_games`, `mod_csp_bypass`, `accent_color`, `color_scheme` (`none`
+clears the last two) and `overlay.enabled|hotkey|show_with_game|position|width|height`;
+`rustcord config show` prints the whole file. The settings window edits the same file.
+
+## Launching Rustcord and opening settings
+
+| | CEF build (`rustcord`) | Qt build (`rustcord-qt`) |
+|---|---|---|
+| Start | `rustcord` (after `scripts/install.sh`), or `dist/rustcord/rustcord`; the Rustcord menu entry; a docked Window Maker tile | `rustcord-qt` or its menu entry |
+| Settings | **⚙ button** top-left in the main window, **Ctrl+,**, tray **Open Settings**, menu entry action **Settings**, `rustcord --settings` | tray, Ctrl+, , `rustcord-qt --settings` |
+| Already running | Starting again focuses the window (`--settings`: opens settings there) | same |
+| Quit | Tray **Exit Rustcord**, or close the main window (unless close-to-tray is on) | tray Quit / close |
+
+Tray: the CEF build uses a StatusNotifierItem host if there is one (KDE, GNOME with AppIndicator,
+waybar…) and otherwise an **XEmbed system tray** such as `wmsystemtray` in the Window Maker dock or
+`stalonetray`. With neither, it prints why and runs without a tray; settings stay reachable as above.
+The settings window shows whether the tray, hotkey and game detection are active.
+
+## Game overlay (CEF build)
+
+Settings → **Game Overlay**. **On by default** (hotkey `Ctrl+Shift+O`, shows while a known game
+runs); nothing appears until one of those asks. Changes apply immediately.
+
+- **What it is:** a compact Discord window that stays above other windows, in a corner of the screen
+  the main window is on. It is a *desktop overlay window*, **not** drawn inside games: no graphics
+  hooking, no injection, nothing that touches anti-cheat.
+- **Controls:** enable switch; global show/hide hotkey (default `Ctrl+Shift+O`, X11 only, `none`
+  turns it off); *Show while a game runs* (needs `rustcord rpc update-games` once; hides again when
+  the game exits); position (four corners); width and height.
+- **Works:** over windowed (and usually borderless) games on X11 window managers that honour "always
+  on top"; tested on Window Maker with a stand-in game. When it appears for a game, focus goes back
+  to the game.
+- **Does not work:** exclusive-fullscreen games cover it; Wayland was not tested. No specific game is
+  claimed to work. On Window Maker it gets a title bar; see
+  [docs](docs/desktop-integration.md#compatibility-honest) to turn that off.
+- It is a second Discord view of your account: chat there, keep voice in the main window.
 
 Put theme CSS in `~/.config/rustcord/themes/<name>.css` and list the name in `themes`.
 `~/.config/rustcord/quick.css` is always applied last. The accent colour is exposed to CSS as
@@ -183,23 +238,33 @@ this build does not use yet. Qt's tray falls back to XEmbed, so a Window Maker d
 
 A Flatpak recipe also exists (`scripts/flatpak.sh`, CEF inside Flatpak) as a fallback; it is untested.
 
-## Vencord / Equicord (opt-in, off by default)
+## Vencord / Equicord (Equicord on by default)
 
 Rustcord runs the projects' own standalone `*.user.js` builds unmodified at document start,
-so your plugins and themes work as they do in the browser extension (settings and themes are
-stored in the profile). Discord's terms forbid client modifications; this is your choice and
-your risk.
+so plugins work as in the browser extension (settings are stored in the profile).
+**Equicord is enabled by default** and `scripts/build.sh` bundles its official release in
+`dist/rustcord/mods/equicord/` (with its hash and a source/licence note; set
+`RUSTCORD_BUNDLE_EQUICORD=0` to build without it). Discord's terms forbid client
+modifications: this is a risk to your account. Turn it off with `rustcord mods disable`.
+
+**Themes tab (CEF build):** the official userscript builds leave out theme and QuickCSS
+loading, so Rustcord applies them itself: online theme links (with light/dark modes), uploaded
+local themes and QuickCSS from Equicord's Themes tab take effect, and changes apply within a
+second. Discord's Content Security Policy is bypassed (DevTools `Page.setBypassCSP`, in-process,
+no port) so theme imports from other sites load. Links must be `https://`.
 
 ```
-rustcord mods install equicord     # or vencord; records the SHA-256, nothing runs on its own
-rustcord mods enable equicord
-rustcord mods status
+rustcord mods status                # enabled client; user-installed or bundled copy
+rustcord mods update equicord      # newer Equicord for this user; overrides the bundled copy
+rustcord mods enable vencord       # or switch client
 rustcord mods path ~/my-Equicord.user.js   # your own build (userplugins) instead
 ```
 
 The bundle is verified against its recorded hash on every start. Updating is manual
 (`mods update`), because the bundle runs with full page privileges. Plain CSS themes still
-go in `~/.config/rustcord/themes/` and `quick.css`, with or without a mod client.
+go in `~/.config/rustcord/themes/` and `quick.css`, with or without a mod client; in the CEF
+build they are listed under **Themes** in Rustcord's settings window (Open themes folder, Reload
+list), and switching one on or off applies immediately.
 
 ## Selective notifications (Qt build)
 
@@ -248,26 +313,26 @@ all of it off.
 ## Not done (honest list)
 
 - **CEF build never run**, see above. The Qt build ran only against a stand-in page.
-- **Tray on Window Maker with the CEF build**: needs a StatusNotifier host (`snixembed`). The Qt
-  build falls back to XEmbed, which a dock tray provides.
+- **Tray restart**: re-docking after the XEmbed tray restarts is implemented but untested.
 - **Notifications**: filtering and badges exist for the Qt build only; CEF uses Chromium's default.
 - **Screenshare**: no per-app audio routing (needs PipeWire work). CEF shows Chromium's own
   picker or nothing; Qt 6.7+ gets a simple list dialog (uncompiled here); Qt below 6.7 cannot
   select a source.
 - **Vencord/Equicord**: plugins that need Vesktop's native layer (`VencordNative`) are
   unavailable; cross-origin requests use a `fetch` shim, so hosts without CORS headers fail.
-  Equicloud sync is not implemented.
+  Equicloud sync is not implemented. Equicord's settings pages (and its QuickCSS editor, which
+  opens a window) were not reached in testing, because that needs a logged-in account.
 - **Rich Presence**: the browser RPC handles `SET_ACTIVITY` only. Game detection exists but was only
   tested against a fake process table and a hand-written list.
-- **Global shortcuts**: not implemented (no portable way on plain X11 without grabbing keys;
-  I did not want to guess). Unread badges exist in the Qt build only (see Selective notifications).
+- **Global shortcuts**: only the overlay show/hide hotkey (CEF build, X11). Unread badges exist in
+  the Qt build only (see Selective notifications).
 - **Frameless window mode**, multiple main windows, **audio device enumeration**: not implemented.
-- **Settings window**: Qt build only (the CEF build still uses the CLI). It covers the common
-  switches; `mod_client`, notification rules and `extra_switches` are still CLI or JSON. No Slint
-  interface.
+- **Settings window**: both builds; it covers the common switches. `mod_client`, notification rules
+  and `extra_switches` are still CLI or JSON. Most changes need a restart (the window says which).
 - **Plugin system (WASM)**: not started, no placeholder on purpose.
-- **Overlay**: not started.
-- **Packaging**: `.desktop` file, `scripts/install-qt.sh`, an untested Flatpak recipe and a
+- **Overlay**: desktop overlay window only (CEF build); no in-game (hooked) overlay, by design.
+  The Qt build has none.
+- **Packaging**: `.desktop` file, `scripts/install.sh` (CEF), `scripts/install-qt.sh`, an untested Flatpak recipe and a
   draft Chimera `cports` template (`packaging/chimera/template.py`, never built; needs a release
   tag, the repo URL and a checksum). This repository ships no ebuild, apk or AppImage itself;
   distro packages of the Qt build (Chimera cports, Arch, Fedora, openSUSE and a live Gentoo
@@ -283,7 +348,8 @@ crates/core   pure logic, fully unit-tested, no CEF
 crates/app    the CEF application (binary: rustcord)
 crates/qt     the Qt WebEngine application (binary: rustcord-qt), C++ shim in src/shim.cpp
 packaging/    desktop entry, icon, Flatpak recipe, draft Chimera template
-scripts/      build, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
+scripts/      build, install, Flatpak and verification scripts (qt_e2e/ = virtual-display test)
+docs/         desktop-integration.md: windows, icon, tray, settings, overlay (design and tests)
 ```
 
 ---

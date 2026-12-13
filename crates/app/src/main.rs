@@ -10,9 +10,14 @@ mod external;
 mod handler;
 mod icon;
 mod mods_cli;
+mod overlay;
 mod renderer;
+mod settings_window;
 mod tray;
+mod ui;
 mod window;
+mod x11;
+mod xembed;
 
 use std::process::ExitCode;
 
@@ -72,8 +77,12 @@ fn main() -> ExitCode {
     let deep_link = std::env::args()
         .skip(1)
         .find(|a| a.starts_with("discord://"));
+    // `rustcord --settings` (also the desktop entry's "Settings" action): open the settings
+    // window, in the running instance if there is one.
+    let open_settings = std::env::args().skip(1).any(|a| a == "--settings");
     let message = match &deep_link {
         Some(uri) => Message::Open(uri.clone()),
+        None if open_settings => Message::Settings,
         None => Message::Focus,
     };
 
@@ -100,6 +109,7 @@ fn main() -> ExitCode {
             settings: settings.clone(),
             state_path,
             config_dir,
+            open_settings,
         },
         state,
     );
