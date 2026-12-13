@@ -37,6 +37,13 @@ pub struct Game {
     pub name: String,
 }
 
+/// (Discord application ID, name, Linux executable) for native Linux clients of games whose
+/// Discord entry only lists Windows/macOS executables.
+const LINUX_EXTRA: &[(&str, &str, &str)] = &[
+    // Sober (Roblox for Linux, Flatpak org.vinegarhq.Sober): /app/bin/sober.
+    ("363445589247131668", "ROBLOX", "sober"),
+];
+
 /// Lookup by lowercase file name, with the optional directory suffix kept for matching.
 #[derive(Debug, Default)]
 pub struct Db {
@@ -50,7 +57,16 @@ fn norm(s: &str) -> String {
 
 impl Db {
     pub fn parse(json: &[u8]) -> Result<Db, String> {
-        let apps: Vec<RawApp> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        let mut apps: Vec<RawApp> = serde_json::from_slice(json).map_err(|e| e.to_string())?;
+        // Linux clients Discord's list does not know (it lists these games for Windows/macOS
+        // only). Same application ID, so Discord shows the real game.
+        for (id, name, exe) in LINUX_EXTRA {
+            apps.push(RawApp {
+                id: (*id).into(),
+                name: (*name).into(),
+                executables: vec![RawExe { os: "linux".into(), name: (*exe).into() }],
+            });
+        }
         let mut db = Db::default();
         for app in apps {
             let game = Game {
@@ -218,6 +234,14 @@ mod tests {
 
     fn names(db: &Db, p: &str) -> Vec<String> {
         db.matches(p).into_iter().map(|g| g.name.clone()).collect()
+    }
+
+    #[test]
+    fn sober_is_roblox() {
+        let db = Db::parse(b"[]").unwrap();
+        let m = db.matches("/app/bin/sober");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].name, "ROBLOX");
     }
 
     #[test]
