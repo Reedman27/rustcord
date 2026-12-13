@@ -42,6 +42,9 @@ fn modmask(hk: &Hotkey) -> u16 {
 }
 
 /// Caps Lock and Num Lock must not stop the hotkey, so grab with every combination of them.
+/// Key presses closer together than this are auto-repeat of a held shortcut.
+const REPEAT_GAP: Duration = Duration::from_millis(400);
+
 const IGNORED: [u16; 4] = [0, 2 /* Lock */, 16 /* Mod2 = NumLock */, 18];
 
 fn keycode_for(conn: &RustConnection, keysym: u32) -> Option<Keycode> {
@@ -107,6 +110,7 @@ pub fn spawn_hotkey(rx: Receiver<Option<Hotkey>>, on_press: fn()) {
                 };
                 let root = conn.setup().roots[screen].root;
                 let hk = wanted.expect("checked above");
+                let mut last_press: Option<std::time::Instant> = None;
                 let grabbed = match grab(&conn, root, &hk) {
                     Ok(g) => {
                         set_hotkey_status("active");
@@ -121,8 +125,12 @@ pub fn spawn_hotkey(rx: Receiver<Option<Hotkey>>, on_press: fn()) {
                 // another thread, so poll the channel every 100 ms while a hotkey is set.
                 loop {
                     while let Ok(Some(ev)) = conn.poll_for_event() {
+                        // Holding the keys auto-repeats KeyPress: act on the first only.
                         if let Event::KeyPress(_) = ev {
-                            on_press();
+                            if last_press.is_none_or(|t| t.elapsed() > REPEAT_GAP) {
+                                on_press();
+                            }
+                            last_press = Some(std::time::Instant::now());
                         }
                     }
                     match rx.try_recv() {

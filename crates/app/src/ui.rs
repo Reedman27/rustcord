@@ -33,6 +33,16 @@ pub fn run(f: impl FnOnce() + Send + 'static) {
     );
 }
 
+/// Run `f` on the CEF UI thread after `delay_ms` milliseconds.
+pub fn run_after(delay_ms: i64, f: impl FnOnce() + Send + 'static) {
+    let job: Job = Box::new(f);
+    post_delayed_task(
+        ThreadId::UI,
+        Some(&mut UiJob::new(Arc::new(Mutex::new(Some(job))))),
+        delay_ms,
+    );
+}
+
 /// A string to store in a CEF *out-parameter* struct field (for example
 /// `LinuxWindowProperties::wm_class_name`).
 ///

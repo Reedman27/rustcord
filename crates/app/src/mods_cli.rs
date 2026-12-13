@@ -17,11 +17,15 @@ const USAGE: &str = "usage:
   rustcord mods path <file.js|none>          use your own build (userplugins) instead of the installed one";
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
+    download_max(url, mods::MAX_BUNDLE_BYTES)
+}
+
+fn download_max(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let resp = ureq::get(url).call().map_err(|e| e.to_string())?;
     let mut buf = Vec::new();
     resp.into_body()
         .into_reader()
-        .take(mods::MAX_BUNDLE_BYTES as u64 + 1)
+        .take(max as u64 + 1)
         .read_to_end(&mut buf)
         .map_err(|e| e.to_string())?;
     Ok(buf)
@@ -30,6 +34,23 @@ fn download(url: &str) -> Result<Vec<u8>, String> {
 /// Directory of the executable, where `scripts/build.sh` puts `mods/<client>/`.
 fn bundled_dir() -> Option<std::path::PathBuf> {
     std::env::current_exe().ok()?.parent().map(|p| p.to_path_buf())
+}
+
+const GAMES_URL: &str = "https://discord.com/api/v10/applications/detectable";
+
+/// Download Discord's public list of known games (used for game detection) and save it.
+/// Returns the number of known executables. Also used by the overlay when the list is missing.
+pub fn update_games() -> Result<usize, String> {
+    // About 13 MB in December 2026 and growing; refuse only something absurd.
+    let bytes = download_max(GAMES_URL, 128 * 1024 * 1024)?;
+    let db = rustcord_core::games::Db::parse(&bytes)?;
+    let path = rustcord_core::rpc::detectable_path(&paths::data_dir());
+    let dir = path.parent().ok_or("no data directory")?;
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+    Ok(db.len())
 }
 
 fn client_arg(args: &[String]) -> Option<ModClient> {
@@ -217,18 +238,10 @@ fn settings_command(cmd: &str, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         ("rpc", Some("update-games")) => {
-            let url = "https://discord.com/api/v10/applications/detectable";
-            println!("downloading {url}");
-            let bytes = download(url)?;
-            let db = rustcord_core::games::Db::parse(&bytes)?;
-            let path = rustcord_core::rpc::detectable_path(&paths::data_dir());
-            std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-            let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            println!("downloading {GAMES_URL}");
+            let n = update_games()?;
             println!(
-                "saved {} known executables; enable with `config set rpc_detect_games on`",
-                db.len()
+                "saved {n} known executables; enable with `config set rpc_detect_games on`"
             );
             Ok(())
         }

@@ -195,8 +195,9 @@ runs); nothing appears until one of those asks. Changes apply immediately.
   the main window is on. It is a *desktop overlay window*, **not** drawn inside games: no graphics
   hooking, no injection, nothing that touches anti-cheat.
 - **Controls:** enable switch; global show/hide hotkey (default `Ctrl+Shift+O`, X11 only, `none`
-  turns it off); *Show while a game runs* (needs `rustcord rpc update-games` once; hides again when
-  the game exits); position (four corners); width and height.
+  turns it off; while set, other programs no longer receive that shortcut); *Show while a game
+  runs* (downloads Discord's game list the first time; hides again when the game exits); position
+  (four corners); width and height.
 - **Works:** over windowed (and usually borderless) games on X11 window managers that honour "always
   on top"; tested on Window Maker with a stand-in game. When it appears for a game, focus goes back
   to the game.

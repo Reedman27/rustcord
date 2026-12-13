@@ -235,6 +235,35 @@ voice in the main window.
   scheme changes are re-injected into all Discord views at once; page loads read themes from
   `settings.json`, not the startup copy.
 
+## Audit (2026-12-13, X11 pass)
+
+Fixed:
+- **Blank window risk:** the first Discord navigation is held back until DevTools confirms the
+  CSP bypass. If CEF refused the observer or never answered, the page would never load. Now it is
+  held back only when the request was sent with an observer, and loads anyway after 3 s.
+- **Game list:** "show while a game runs" is on by default but needed `rustcord rpc update-games`
+  by hand. The overlay's game watcher now downloads Discord's public list once when it is missing.
+  The download limit for the list is 128 MB (it was the 16 MB mod-bundle limit; the list is 13 MB).
+- **Held hotkey:** key auto-repeat toggled the overlay on and off; presses less than 400 ms apart
+  are ignored.
+
+Known and left as is:
+- The default hotkey `Ctrl+Shift+O` is grabbed for the whole X session while the overlay is on,
+  so other programs do not receive it (Firefox and Chromium use it for bookmarks). Change it in
+  Settings → Game Overlay if that matters.
+- The focus guard hands focus back to the game for up to 8 s after the overlay's page loads (30 s
+  at most); clicking into the overlay during that time loses focus again.
+- `rustfmt` and `clippy` are not installed here, so neither was run.
+- Wayland: not supported or tested. In a nested Weston session with `DISPLAY` also set, Chromium
+  chose X11 (`--ozone-platform=x11`, i.e. Xwayland); nothing else was checked.
+
+X11 regression after the audit (fresh profile, defaults): main window class, maximize
+(1918x1045 + frame) and restore (1280x720), Equicord loaded, tray active (XEmbed), hotkey opens
+the overlay always-on-top and hides it, settings via `--settings` and Ctrl+, , closing settings
+keeps Rustcord running, a stand-in game shows the overlay, second launch focuses the main window,
+closing the main window exits with no processes left. Themes (link, QuickCSS, Rustcord file) in
+both views. Fresh profile downloaded the game list by itself (10184 executables).
+
 ## Testing done (2026-12-13, Fedora 45, X11, Window Maker 0.96)
 
 Equicord and themes (second pass, same isolated setup, DevTools port only in the test profile):

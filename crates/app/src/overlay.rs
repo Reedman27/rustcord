@@ -220,6 +220,7 @@ fn spawn_game_watch() {
         .name("rustcord-overlay-games".into())
         .spawn(|| {
             let mut db: Option<games::Db> = None;
+            let mut fetched = false;
             let mut was_running = false;
             loop {
                 std::thread::sleep(GAME_POLL);
@@ -231,6 +232,16 @@ fn spawn_game_watch() {
                 }
                 if db.is_none() {
                     db = games::Db::load(&game_db_path()).filter(|d| !d.is_empty());
+                    // No list yet: fetch Discord's public list once per run (what
+                    // `rustcord rpc update-games` does), so the default setting works.
+                    if db.is_none() && !fetched {
+                        fetched = true;
+                        set_game_status("downloading Discord's list of known games");
+                        match crate::mods_cli::update_games() {
+                            Ok(_) => db = games::Db::load(&game_db_path()).filter(|d| !d.is_empty()),
+                            Err(e) => eprintln!("rustcord: could not download the game list: {e}"),
+                        }
+                    }
                     if db.is_none() {
                         set_game_status(
                             "waiting for the game list: run `rustcord rpc update-games` once",

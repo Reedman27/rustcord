@@ -163,27 +163,35 @@ fn bypass_sent(id: i32) -> bool {
     DEVTOOLS_KEEPALIVE.with(|m| m.borrow().contains_key(&id))
 }
 
-fn bypass_csp_if_needed(browser: &Browser) {
+/// Returns whether the bypass request was sent with an observer that will report its result.
+fn bypass_csp_if_needed(browser: &Browser) -> bool {
     if !needs_csp_bypass() {
-        return;
+        return false;
     }
-    if let (Some(host), Some(params)) = (browser.host(), dictionary_value_create()) {
+    let (Some(host), Some(params)) = (browser.host(), dictionary_value_create()) else {
+        return false;
+    };
+    {
         // CEF drops its DevTools session (and the bypass with it) unless an observer is
         // registered, so keep one per browser until it closes.
         let id = browser.identifier();
-        DEVTOOLS_KEEPALIVE.with(|m| {
-            m.borrow_mut().entry(id).or_insert_with(|| {
-                let mut observer = KeepAliveObserver::new();
-                host.add_dev_tools_message_observer(Some(&mut observer))
-            });
+        let observed = DEVTOOLS_KEEPALIVE.with(|m| {
+            m.borrow_mut()
+                .entry(id)
+                .or_insert_with(|| {
+                    let mut observer = KeepAliveObserver::new();
+                    host.add_dev_tools_message_observer(Some(&mut observer))
+                })
+                .is_some()
         });
         params.set_bool(Some(&CefString::from("enabled")), 1);
         let mut params = params;
-        host.execute_dev_tools_method(
+        let sent = host.execute_dev_tools_method(
             0,
             Some(&CefString::from("Page.setBypassCSP")),
             Some(&mut params),
         );
+        observed && sent != 0
     }
 }
 
@@ -496,10 +504,20 @@ wrap_request_handler! {
                 // starts before the browser exists. Hold it back once, enable the bypass,
                 // then start it again.
                 if let Some(browser) = browser {
-                    if needs_csp_bypass() && !bypass_sent(browser.identifier()) {
-                        // Restarted by the observer once DevTools confirms the bypass.
-                        PENDING_NAV.with(|m| m.borrow_mut().insert(browser.identifier(), url));
-                        bypass_csp_if_needed(browser);
+                    let id = browser.identifier();
+                    if needs_csp_bypass() && !bypass_sent(id) && bypass_csp_if_needed(browser) {
+                        // Restarted by the observer once DevTools confirms the bypass, or
+                        // after a few seconds without it (never leave the window blank).
+                        PENDING_NAV.with(|m| m.borrow_mut().insert(id, url));
+                        let browser = browser.clone();
+                        ui::run_after(3000, move || {
+                            if let Some(url) = PENDING_NAV.with(|m| m.borrow_mut().remove(&id)) {
+                                eprintln!("rustcord: CSP bypass not confirmed; loading without it");
+                                if let Some(frame) = browser.main_frame() {
+                                    frame.load_url(Some(&CefString::from(url.as_str())));
+                                }
+                            }
+                        });
                         return 1;
                     }
                 }
