@@ -258,6 +258,21 @@ voice in the main window.
   icon carries the new colours; tray active. Not tested: the docked tray icon's look (the dock
   was covered), the overlay with Stylus styles, a logged-in Discord.
 
+## Overlay voice guard and placement (2026-12-13)
+
+- The overlay is a second Discord session on the same account. Loading it ran Discord's "rejoin
+  the last voice channel", which moved the call out of the main window ("Your voice has been
+  disconnected because you connected at another location"). The overlay now runs
+  `core::overlay::VOICE_GUARD` before Discord's scripts: its gateway WebSocket never sends
+  opcode 4 (Voice State Update). Voice is controlled from the main window only; joining voice
+  from the overlay does nothing.
+- The overlay opens on the screen of the focused window (normally the game), via
+  `_NET_ACTIVE_WINDOW` geometry and `display_get_matching_bounds`; the main window's screen is
+  the fallback.
+- Tested on a test profile (logged out): in the overlay page an op-4 send is dropped and op 1
+  passes; the main page is unpatched. With the focused window on the second monitor, the hotkey
+  showed the overlay at that monitor's top-right. Not tested with a logged-in voice call.
+
 ## Audit (2026-12-13, X11 pass)
 
 Fixed:

@@ -179,6 +179,15 @@ pub fn active_window() -> Option<u32> {
     win
 }
 
+/// `win`'s rectangle in root (screen) coordinates.
+pub fn window_rect(win: u32) -> Option<(i32, i32, i32, i32)> {
+    let (conn, screen) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots[screen].root;
+    let g = conn.get_geometry(win).ok()?.reply().ok()?;
+    let t = conn.translate_coordinates(win, root, 0, 0).ok()?.reply().ok()?;
+    Some((t.dst_x as i32, t.dst_y as i32, g.width as i32, g.height as i32))
+}
+
 /// Ask the window manager to give focus back to `win` (a game the overlay just covered).
 pub fn activate(win: u32) {
     let Ok((conn, screen)) = x11rb::connect(None) else { return };

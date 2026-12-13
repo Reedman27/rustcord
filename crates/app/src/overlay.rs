@@ -93,11 +93,16 @@ fn overlay_window() -> Option<Window> {
     handler::window_of(&handler::overlay_browser()?)
 }
 
-/// Overlay bounds on the screen the main window is on (its work area, so panels and docks
-/// that reserve space are respected).
+/// Overlay bounds on the screen of the focused window (the game, normally; its work area, so
+/// panels and docks that reserve space are respected). Falls back to the main window's screen.
 fn bounds(o: &OverlaySettings) -> Option<Rect> {
-    let display = handler::main_window()
-        .and_then(|w| w.display())
+    let focused = x11::active_window()
+        .and_then(x11::window_rect)
+        .and_then(|(x, y, width, height)| {
+            display_get_matching_bounds(Some(&Rect { x, y, width, height }), 0)
+        });
+    let display = focused
+        .or_else(|| handler::main_window().and_then(|w| w.display()))
         .or_else(display_get_primary)?;
     let a = display.work_area();
     let (x, y, width, height) =
@@ -164,8 +169,11 @@ pub fn on_loaded() {
 fn create(o: &OverlaySettings) {
     let mut client = handler::client(Kind::Overlay);
     let url = nav::deep_link_url(config::get().settings.branch, None);
-    // Same client mod as the main window (themes, plugins).
-    let mut extra_info = crate::browser_process::mod_extra_info(config::get());
+    // Same client mod as the main window (themes, plugins), after the voice guard.
+    let mut extra_info = crate::browser_process::script_extra_info(
+        config::get(),
+        rustcord_core::overlay::VOICE_GUARD,
+    );
     let browser_view = browser_view_create(
         Some(&mut client),
         Some(&CefString::from(url.as_str())),

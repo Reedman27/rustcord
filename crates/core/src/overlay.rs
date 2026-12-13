@@ -233,3 +233,35 @@ mod tests {
         assert_eq!(s.overlay, OverlaySettings::default());
     }
 }
+
+/// Runs first in the overlay's page (before Discord's scripts). The overlay is a second Discord
+/// session on the same account, and a voice join from it (Discord's own "rejoin the last
+/// channel" on load, or a click) moves the call away from the main window ("connected at
+/// another location"). So the overlay never sends gateway opcode 4 (Voice State Update):
+/// voice stays in the main window. Text chat, reading and everything else work as normal.
+pub const VOICE_GUARD: &str = r#"(()=>{
+  const send = WebSocket.prototype.send;
+  WebSocket.prototype.send = function (data) {
+    if (typeof data === 'string' && /gateway/.test(this.url || '') && data.indexOf('"op":4') !== -1) {
+      try {
+        if (JSON.parse(data).op === 4) {
+          console.info('[rustcord] overlay: voice join blocked (voice stays in the main window)');
+          return;
+        }
+      } catch (e) {}
+    }
+    return send.call(this, data);
+  };
+})();
+"#;
+
+#[cfg(test)]
+mod voice_guard_tests {
+    #[test]
+    fn guard_targets_op4_only() {
+        let g = super::VOICE_GUARD;
+        assert!(g.contains("WebSocket.prototype.send"));
+        assert!(g.contains("JSON.parse(data).op === 4"));
+        assert!(g.contains("return send.call(this, data)"));
+    }
+}

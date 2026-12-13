@@ -100,6 +100,20 @@ wrap_browser_process_handler! {
     }
 }
 
+/// `prefix` (run first), then the mod bundle if one is enabled, for the renderer.
+pub fn script_extra_info(cfg: &config::Config, prefix: &str) -> Option<DictionaryValue> {
+    let key = CefString::from(crate::renderer::EXTRA_KEY);
+    let dict = mod_extra_info(cfg).or_else(dictionary_value_create)?;
+    let mods = if dict.has_key(Some(&key)) == 1 {
+        CefString::from(&dict.string(Some(&key))).to_string()
+    } else {
+        String::new()
+    };
+    let script = format!("{prefix}\n;{mods}");
+    dict.set_string(Some(&key), Some(&CefString::from(script.as_str())));
+    Some(dict)
+}
+
 /// If a mod client is enabled, read and verify its bundle and pass it to the renderer.
 pub fn mod_extra_info(cfg: &config::Config) -> Option<DictionaryValue> {
     use rustcord_core::{mods, paths};
